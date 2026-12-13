@@ -1,32 +1,36 @@
 # Gnanova Agentic Business OS — Project Guide
 
-Simple guide to understand **what this project is**, **who can do what**, **how work flows**, and **how data moves**.
+Clear guide to **what this product is**, **who can do what**, **how work flows**, and **how data moves**.
 
-**Demo tenant:** Aster Trading  
-**App:** React + TypeScript (Vite)  
-**Database:** Supabase (Postgres + Auth + RLS)  
-**Automation / AI:** n8n Cloud (WF01–WF06)  
-**Not used:** LangChain / LangGraph in the product architecture (n8n orchestrates agents)
+| | |
+|---|---|
+| **Demo tenant** | Aster Trading |
+| **App** | React + TypeScript (Vite) |
+| **Database** | Supabase (Postgres + Auth + RLS) |
+| **Automation / AI** | n8n Cloud (`WF01`–`WF06`) |
+| **Not used** | LangChain / LangGraph — n8n orchestrates agents |
 
----
-
-## 1. Ye project kya hai?
-
-**Gnanova Agentic Business OS** ek trading / distribution company ke liye **ERP + AI co-pilot** hai.
-
-Isme aap:
-
-- Customers, vendors, items, stock manage karte ho  
-- Quotation → Sales Order → Dispatch → Invoice → Receipt (sell side)  
-- Purchase Requisition → PO → GRN → Supplier Bill / 3-way match (buy side)  
-- Journals, AR/AP, reports dekhte ho  
-- AI se questions poochhte ho; risky actions **Human Review** se hi chalte hain  
-
-Ek line mein: **real business records Supabase mein**, **AI/automation n8n se**, **UI React se**.
+Also see **[README.md](./README.md)** for Quick Start, architecture diagram, and the 7-role RBAC matrix.
 
 ---
 
-## 2. Simple architecture
+## 1. What is this project?
+
+**Gnanova Agentic Business OS** is an **ERP + AI co-pilot** for trading and distribution companies.
+
+You can:
+
+- Manage customers, vendors, items, and stock  
+- Run sell-side: Quotation → Sales Order → Dispatch → Invoice → Receipt  
+- Run buy-side: Purchase Requisition → PO → GRN → Supplier Bill / 3-way match  
+- View journals, AR/AP, and financial reports  
+- Ask the AI co-pilot questions; risky actions only run after **Human Review**  
+
+**One line:** real business records live in **Supabase**, AI/automation runs on **n8n**, and the UI is **React**.
+
+---
+
+## 2. Architecture (simple)
 
 ```text
 ┌─────────────────┐     JWT + anon key      ┌──────────────────────┐
@@ -43,40 +47,40 @@ Ek line mein: **real business records Supabase mein**, **AI/automation n8n se**,
 └─────────────────┘                          └──────────────────────┘
 ```
 
-| Piece | Kaam |
-|--------|------|
+| Piece | Responsibility |
+|--------|----------------|
 | **React UI** | Screens, forms, role checks, busy overlay, theme |
 | **Supabase** | Source of truth: masters, orders, stock, finance, RLS |
-| **RPC functions** | Critical writes (e.g. convert quote → SO) server pe |
-| **n8n** | AI ask, OCR, HITL execute, demo lead webhook, event bus |
+| **RPC functions** | Critical writes (e.g. convert quote → sales order) on the server |
+| **n8n** | Ask OS, OCR, HITL execute, demo lead webhook, event bus |
 
-**Important:** Browser mein sirf **anon key** hota hai. `service_role` kabhi frontend / build mein nahi hona chahiye.
-
----
-
-## 3. Kaun kya kar sakta hai? (7 roles)
-
-Login ke baad user ka **role** decide karta hai ki buttons enable hain ya lock.
-
-| Role | Example user | Kar sakta hai | Nahi kar sakta |
-|------|----------------|---------------|----------------|
-| **Owner / Admin** | Aarav Sharma | Sab kuch: approve, convert, dispatch, journals, AI policies | — |
-| **Sales** | Priya Nair | Leads, customers, quotations, convert SO (policy ke under) | High approvals / full finance post |
-| **Procurement** | Vikram Rao | Vendors, PR, PO | Apni hi PR khud approve (maker-checker) |
-| **Warehouse** | Karthik Reddy | Stock, transfers, pick lists, dispatch, GRN | Finance post / quote approve |
-| **Finance Maker** | Sneha Joshi | Draft bills/expenses, receipts (limited) | Final journal post alone (policy) |
-| **Finance Approver** | Rajesh Kulkarni | Approve quotes/PRs/bills, post journals, receipts | Warehouse ops |
-| **Auditor** | Meera Iyer | Sirf dekhna (reports, ledgers, AI logs) | Koi create / edit / approve / post |
-
-**Maker–Checker rule:** Jo user document **submit** karta hai, wahi user usko **approve** nahi kar sakta. Doosra authorized role chahiye.
-
-**Auditor:** saari write actions disabled (`GuardedButton` + empty permissions).
+**Important:** the browser only uses the **anon / publishable** key. Never put `service_role` in the frontend or build output.
 
 ---
 
-## 4. App mein modules (sidebar)
+## 3. Who can do what? (7 roles)
 
-| Module | Kya dikhta hai |
+After login, the user’s **role** controls which actions are enabled or locked.
+
+| Role | Example user | Can do | Cannot do |
+|------|----------------|--------|-----------|
+| **Owner / Admin** | Aarav Sharma | Everything: approve, convert, dispatch, journals, AI policies | — |
+| **Sales** | Priya Nair | Leads, customers, quotations, convert SO (within policy) | High-level approvals / full finance posting |
+| **Procurement** | Vikram Rao | Vendors, PRs, POs | Self-approve own PR (maker-checker) |
+| **Warehouse** | Karthik Reddy | Stock, transfers, pick lists, dispatch, GRN | Finance posting / quote approval |
+| **Finance Maker** | Sneha Joshi | Draft bills/expenses, limited receipts | Final journal post alone (policy) |
+| **Finance Approver** | Rajesh Kulkarni | Approve quotes/PRs/bills, post journals, receipts | Warehouse operations |
+| **Auditor** | Meera Iyer | View only (reports, ledgers, AI logs) | Any create / edit / approve / post |
+
+**Maker–Checker:** the user who **submits** a document cannot **approve** it. Another authorized role must approve.
+
+**Auditor:** all write actions are disabled (`GuardedButton` + empty permission map).
+
+---
+
+## 4. App modules (sidebar)
+
+| Module | What you see |
 |--------|----------------|
 | **Overview** | Command Centre KPIs, 3-way match alerts, tasks |
 | **AI Workspace** | Ask Business OS, Human Review Queue, Agent Runs/Policies |
@@ -89,15 +93,15 @@ Login ke baad user ka **role** decide karta hai ki buttons enable hain ya lock.
 | **Documents** | OCR / extraction queue |
 | **Reports & Admin** | Audit / domain events |
 
-URL example: `/app/sales/quotations` — refresh (`Ctrl+R`) pe wahi page wapas aata hai.
+URL example: `/app/sales/quotations` — browser refresh restores the same page.
 
-Theme: **Dark** default, **Light** toggle header se.
+Theme: **Dark** by default; **Light** via header toggle.
 
 ---
 
-## 5. Main business flows (kaise kaam karta hai)
+## 5. Main business flows
 
-### A) Order-to-Cash (bechna) — O2C
+### A) Order-to-Cash (sell side) — O2C
 
 ```text
 Website / WF06 lead
@@ -114,15 +118,15 @@ Website / WF06 lead
     → Journal: Bank Dr / AR Cr
 ```
 
-**Convert rule:** Quote → SO sirf **Supabase RPC** se. Client apne se SO insert nahi karta.
+**Convert rule:** Quote → SO only via **Supabase RPC**. The client does not insert sales orders directly.
 
-**Statuses (simple):**
+**Typical statuses:**
 
 - Quote: `DRAFT` → `SUBMITTED` → `APPROVED` → `CONVERTED`  
-- SO: often `CONFIRMED` / open → pick/dispatch → `COMPLETED`  
-- Invoice: `POSTED` → receipt ke baad balance ↓ → `COMPLETED` jab paid  
+- SO: `CONFIRMED` / open → pick/dispatch → `COMPLETED`  
+- Invoice: `POSTED` → balance decreases after receipt → `COMPLETED` when paid  
 
-### B) Procure-to-Pay (kharidna) — P2P
+### B) Procure-to-Pay (buy side) — P2P
 
 ```text
 Purchase Requisition
@@ -134,47 +138,47 @@ Purchase Requisition
     → Match OK / MISMATCH_EXCEPTION (variance ₹)
 ```
 
-**3-way match demo bills:**
+**Demo 3-way match bills:**
 
 - `BILL-00001` → rate variance ~ **₹2,400**  
 - `BILL-00002` → qty variance ~ **₹21,000**  
 
-Dono **Supplier Bills** screen aur **Command Centre** card pe dikhne chahiye.
+Both should appear on **Supplier Bills** and the Command Centre **3-WAY MATCH** card.
 
 ### C) Inventory basics
 
-- **Item create** → `items` + opening `stock_balances`  
-- **Stock adjustment** → balance update + `stock_movements` (type `ADJUSTMENT` jab enum allow kare)  
-- **Reserve** on SO → `reserved_qty` ↑, `available_qty` ↓ (generated column live pe)  
-- **Dispatch** → on-hand ↓, reserve release / movement `SALES_DISPATCH`  
-- **GRN** → on-hand ↑, movement `PURCHASE_RECEIPT`  
+- **Create item** → `items` + opening `stock_balances`  
+- **Stock adjustment** → balance update + `stock_movements` (`ADJUSTMENT` when enum allows)  
+- **Reserve** on SO → `reserved_qty` ↑, `available_qty` ↓ (generated column on live DB)  
+- **Dispatch** → on-hand ↓, reserve release / `SALES_DISPATCH` movement  
+- **GRN** → on-hand ↑, `PURCHASE_RECEIPT` movement  
 
 ---
 
-## 6. AI & n8n workflows (simple)
+## 6. AI & n8n workflows
 
-| Workflow | Kab | Kya karta hai |
-|----------|-----|----------------|
-| **WF01** | Events outbox | `domain_events` process (e.g. `invoice.created`) → audit / bus |
+| Workflow | When | What it does |
+|----------|------|----------------|
+| **WF01** | Events outbox | Processes `domain_events` (e.g. `invoice.created`) → audit / bus |
 | **WF02** | Ask Business OS | Live ERP snapshot + AI summary; read-only → **COMPLETED**; action draft → **AWAITING_APPROVAL** |
 | **WF03** | Documents | OCR / extraction → `NEEDS_REVIEW` / `VERIFIED` / `QUEUED` |
-| **WF05** | Human Review Queue | Approve/Reject ke baad proposed L2 action execute (autonomous send nahi) |
+| **WF05** | Human Review Queue | After approve/reject, executes proposed L2 action (no autonomous send) |
 | **WF06** | Book a Demo / website | Lead → `leads` table (CRM Leads screen) |
 
 ### Ask Business OS behaviour
 
-1. User prompt likhta hai → app **WF02** webhook call karti hai (user JWT).  
-2. n8n user verify karta hai → agent run start (Supabase RPC).  
-3. AI **sirf live snapshot** numbers use kare (invent na kare).  
+1. User enters a prompt → app calls the **WF02** webhook (user JWT).  
+2. n8n verifies the user → starts an agent run (Supabase RPC).  
+3. AI uses **only live snapshot** numbers (must not invent facts).  
 4. **Read-only** (“Summarize overdue…”) → status **`COMPLETED`**.  
-5. **Action** (“Prepare payment reminder draft…”) → **`AWAITING_APPROVAL`** + Human Review Queue.  
-6. Manager **WF05** se approve/reject → audit trail.
+5. **Action** (“Prepare a payment reminder draft…”) → **`AWAITING_APPROVAL`** + Human Review Queue.  
+6. Manager approves/rejects via **WF05** → immutable audit trail.
 
-**Autonomy:** payments, final journals, payroll, tax file — AI khud execute nahi karti.
+**Autonomy limits:** AI must not autonomously execute payments, final journals, payroll, or tax filing.
 
 ---
 
-## 7. Data flow (end-to-end picture)
+## 7. Data flow (end-to-end)
 
 ```mermaid
 flowchart LR
@@ -193,7 +197,7 @@ flowchart LR
   WF05 --> DB
 ```
 
-### Important tables (yaad rakhne layak)
+### Important tables
 
 | Area | Tables |
 |------|--------|
@@ -209,40 +213,39 @@ flowchart LR
 
 ---
 
-## 8. Finance (simple)
+## 8. Finance (simple rules)
 
-- Har posted journal: **SUM(debit) = SUM(credit)**  
-- Customer receipt typical entry:  
+- Every posted journal: **SUM(debit) = SUM(credit)**  
+- Typical customer receipt entry:  
   - **Dr** `1100` Bank  
   - **Cr** `1200` Accounts Receivable  
-- COGS `5100` receipt pe credit nahi hona chahiye  
+- Receipts must **not** credit `5100` COGS  
 
-Reports: AR Ageing, AP Ageing, Expenses, Banking, Trial Balance / P&L — underlying invoices/bills/receipts se.
+Reports (AR Ageing, AP Ageing, Expenses, Banking, Trial Balance / P&L) should reconcile to underlying invoices, bills, and receipts.
 
 ---
 
 ## 9. Security (short)
 
-1. **RLS** — tenant (`Aster Trading`) ke bahar data leak nahi.  
+1. **RLS** — no data leak outside the tenant (Aster Trading).  
 2. **RBAC** — UI permissions + role capabilities.  
 3. **Maker–Checker** — self-approve blocked.  
-4. **RPC for critical paths** — convert quote, some posts.  
-5. **No service_role in `src/` or `dist/`**.  
-6. AI mutations sirf **HITL** ke through.
+4. **RPC for critical paths** — convert quote, selected posts.  
+5. **No `service_role` in `src/` or `dist/`**.  
+6. AI mutations only through **HITL**.
 
 ---
 
 ## 10. Local run
 
 ```bash
-cd gnanova-business-os
 npm install
 npm run dev
 ```
 
 Open: `http://localhost:5173`
 
-`.env` (example keys — project ke apne values):
+`.env` keys (use your project values; copy from `.env.example`):
 
 - `VITE_SUPABASE_URL`  
 - `VITE_SUPABASE_ANON_KEY`  
@@ -251,21 +254,21 @@ Open: `http://localhost:5173`
 - `VITE_N8N_EXECUTE_AGENT_WEBHOOK_URL` (WF05)  
 - `VITE_N8N_DEMO_WEBHOOK_URL` (WF06)  
 
-Agar Supabase URL/key empty ho → local demo/seed mode (live DB nahi).
+If Supabase URL/key are empty → **Local Stateful Demo Mode** (seeded data in `localStorage`, not live DB).
 
-Useful checks:
+Checks:
 
 ```bash
 npx tsc --noEmit
 npm run build
 ```
 
-SQL fixes (agar live enum missing ho) `supabase/migrations/` mein hain, jaise:
+SQL go-live fixes live under `supabase/migrations/` (run in Supabase SQL Editor), for example:
 
 - `doc_status` → `CONFIRMED`, `CONVERTED`  
 - `stock_movement_type` → `ADJUSTMENT`  
 
-Supabase SQL Editor mein run karo (anon key se enum ALTER nahi hota).
+Enum `ALTER TYPE` cannot be done with the anon key alone.
 
 ---
 
@@ -277,7 +280,7 @@ Supabase SQL Editor mein run karo (anon key se enum ALTER nahi hota).
 | `src/services/store.tsx` | App state, actions, live writes |
 | `src/services/engine.ts` | Business engine + RPC convert / finance helpers |
 | `src/services/supabaseDataLoader.ts` | Live tables → UI model |
-| `src/services/n8nWebhookClient.ts` | WF02/03/05/06 calls |
+| `src/services/n8nWebhookClient.ts` | WF02 / 03 / 05 / 06 calls |
 | `src/lib/rbac.ts` | Roles & permissions |
 | `src/config/rbac.ts` | Routes & capabilities |
 | `src/theme/` | Dark / Light |
@@ -291,20 +294,20 @@ Supabase SQL Editor mein run karo (anon key se enum ALTER nahi hota).
 2. Toggle Light / Dark  
 3. Overview → **3-WAY MATCH** card (`BILL-00001` / `BILL-00002`)  
 4. Sales → Leads (WF06 demo lead) → Customers  
-5. Quotations → approve story → **Convert to SO** (RPC)  
+5. Quotations → approve → **Convert to SO** (RPC)  
 6. Delivery → Pick / Dispatch  
-7. Invoices → Record Receipt → balance ↓  
+7. Invoices → Record Receipt → balance decreases  
 8. Procurement → Supplier Bills variances  
 9. Ask Business OS → summarize overdue + low stock → **COMPLETED**  
-10. Human Review Queue → L2 draft non-zero ₹ → approve/reject  
+10. Human Review Queue → L2 draft with non-zero ₹ → approve/reject  
 11. Documents queue + Reports / domain events **PROCESSED**
 
 ---
 
 ## 13. One-line summary
 
-**Gnanova = React UI + Supabase truth + n8n AI/automation**, jahan business documents real tables mein rehte hain, approvals maker-checker se hote hain, aur AI sirf recommend / draft karti hai — final risky step hamesha human se.
+**Gnanova = React UI + Supabase as source of truth + n8n AI/automation**, where business documents live in real tables, approvals follow maker-checker, and AI only recommends or drafts — every risky step stays with a human.
 
 ---
 
-*Last verified against Aster Trading live demo (Supabase `ivslqwdoywifhxmqhjlw`) during go-live QA.*
+*Last verified against the Aster Trading live demo (Supabase project `ivslqwdoywifhxmqhjlw`) during go-live QA.*
