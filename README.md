@@ -133,6 +133,5 @@ Do not upload either `.env` file. GitHub only needs the `.env.example` templates
 
 ## More guides
 
-- [CLIENT_GUIDE.md](./CLIENT_GUIDE.md) — client walkthrough in Hindi and English
 - [SELF_TEST.md](./SELF_TEST.md) — module-by-module local checks
 - [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) — what is still needed before public launch

@@ -24,3 +24,6 @@ build/
 *.log
 .cursor/
 agent-tools/
+
+# Local client walkthrough — keep off GitHub
+CLIENT_GUIDE.md
