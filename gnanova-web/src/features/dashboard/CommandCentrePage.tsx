@@ -59,18 +59,18 @@ function RevenueTooltip({
   if (!active || !payload?.length) return null;
   return (
     <div
-      className="rounded-lg border px-3 py-2 shadow-[var(--shadow-sm)]"
+      className="rounded-lg border px-3 py-2 text-slate-50 shadow-[var(--shadow-sm)]"
       style={{ backgroundColor: 'var(--chart-tooltip-bg)', borderColor: 'var(--chart-tooltip-border)' }}
     >
-      <div className="mb-1.5 text-[11.5px] font-semibold text-ink-primary">{label}</div>
+      <div className="mb-1.5 text-[11.5px] font-semibold text-slate-50">{label}</div>
       <div className="space-y-1">
         {payload.map((entry) => (
           <div key={entry.name} className="flex items-center justify-between gap-4 text-[11.5px]">
-            <span className="flex items-center gap-1.5 text-ink-secondary">
-              <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: entry.color }} />
+            <span className="flex items-center gap-1.5 text-slate-300">
+              <span className="h-2 w-2 rounded-sm ring-1 ring-white/20" style={{ backgroundColor: entry.color }} />
               {entry.name}
             </span>
-            <span className="font-semibold text-ink-primary tabular-nums">{formatINR(Number(entry.value ?? 0))}</span>
+            <span className="font-semibold text-slate-50 tabular-nums">{formatINR(Number(entry.value ?? 0))}</span>
           </div>
         ))}
       </div>

@@ -74,3 +74,49 @@ def test_master_crud_endpoints_require_authentication():
             "file_size_bytes": 1200,
         },
     ).status_code == 401
+
+
+def test_rate_limiter_prunes_overflow_buckets():
+    limiter = SlidingWindowRateLimiter(max_buckets=3)
+    for i in range(6):
+        assert limiter.allow(f"ip-{i}:api", limit=5, window_seconds=60)[0] is True
+    assert len(limiter._buckets) <= 4
+
+
+def test_proxy_forwarded_ip_isolated_in_rate_limiter():
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    r1 = client.get("/api/v1/auth/me", headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"})
+    r2 = client.get("/api/v1/auth/me", headers={"X-Forwarded-For": "203.0.113.11, 10.0.0.1"})
+    assert r1.status_code == 401
+    assert r2.status_code == 401
+    assert "203.0.113.10:api" in rate_limiter._buckets
+    assert "203.0.113.11:api" in rate_limiter._buckets
+
+
+def test_supabase_client_retries_transient_get_timeout():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
+    from app.core.config import Settings
+    from app.core.supabase_client import SupabaseRestClient
+
+    async def _run():
+        c = SupabaseRestClient()
+        c.settings = Settings(_env_file=None, supabase_url="https://example.supabase.co", supabase_anon_key="anon-key")
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = [{"id": "1"}]
+
+        mock_http = AsyncMock()
+        mock_http.is_closed = False
+        mock_http.get = AsyncMock(side_effect=[httpx.ConnectTimeout("timeout"), ok_resp])
+        c._clients[id(asyncio.get_running_loop())] = mock_http
+        rows = await c.select("tenants")
+        assert rows == [{"id": "1"}]
+        assert mock_http.get.await_count == 2
+        await c.aclose()
+
+    asyncio.run(_run())

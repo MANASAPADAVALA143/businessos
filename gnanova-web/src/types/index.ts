@@ -121,6 +121,7 @@ export interface Invoice {
 
 export interface PurchaseRequest {
   id: string;
+  dbId?: string;
   requester: string;
   department: string;
   date: string;

@@ -113,6 +113,12 @@ export default function App() {
           <Routes>
             <Route path="/invite" element={<AcceptInvitePage />} />
             <Route path="/landing" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/platform" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/solutions" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/agents" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/security" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/pricing" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
+            <Route path="/demo" element={<Suspense fallback={<LoadingSkeleton />}><LandingPage /></Suspense>} />
             <Route path="/*" element={
               <AuthGate>
               <Routes>
@@ -122,8 +128,8 @@ export default function App() {
               <Route path="/notifications" element={<Suspense fallback={<LoadingSkeleton />}><NotificationsPage /></Suspense>} />
 
               <Route path="/sales" element={<Suspense fallback={<LoadingSkeleton />}><SalesDashboardPage /></Suspense>} />
-              <Route path="/sales/leads" element={<Suspense fallback={<LoadingSkeleton />}><LeadsPage defaultMode="table" /></Suspense>} />
-              <Route path="/sales/opportunities" element={<Suspense fallback={<LoadingSkeleton />}><LeadsPage defaultMode="kanban" /></Suspense>} />
+              <Route path="/sales/leads" element={<Suspense fallback={<LoadingSkeleton />}><LeadsPage key="leads" defaultMode="table" view="leads" /></Suspense>} />
+              <Route path="/sales/opportunities" element={<Suspense fallback={<LoadingSkeleton />}><LeadsPage key="pipeline" defaultMode="board" view="pipeline" /></Suspense>} />
               <Route path="/sales/customers" element={<Suspense fallback={<LoadingSkeleton />}><CustomersPage /></Suspense>} />
               <Route path="/sales/quotations" element={<Suspense fallback={<LoadingSkeleton />}><QuotationsPage /></Suspense>} />
               <Route path="/sales/orders" element={<Suspense fallback={<LoadingSkeleton />}><SalesOrdersPage /></Suspense>} />
@@ -168,6 +174,12 @@ export default function App() {
               <Route path="/ai" element={<Suspense fallback={<LoadingSkeleton />}><AIWorkspacePage /></Suspense>} />
               <Route path="/ai/hr-assistant" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="hr" /></Suspense>} />
               <Route path="/ai/sales-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="sales" /></Suspense>} />
+              <Route path="/ai/orchestrator" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="orchestrator" /></Suspense>} />
+              <Route path="/ai/cfo-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="finance" /></Suspense>} />
+              <Route path="/ai/procurement-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="procurement" /></Suspense>} />
+              <Route path="/ai/inventory-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="inventory" /></Suspense>} />
+              <Route path="/ai/collections-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="collections" /></Suspense>} />
+              <Route path="/ai/document-agent" element={<Suspense fallback={<LoadingSkeleton />}><AssistantChatPage kind="documents" /></Suspense>} />
               <Route path="/ai/activity" element={<Suspense fallback={<LoadingSkeleton />}><AgentActivityPage /></Suspense>} />
               <Route path="/ai/recommendations" element={<Suspense fallback={<LoadingSkeleton />}><RecommendationsPage /></Suspense>} />
 

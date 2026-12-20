@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Plus } from 'lucide-react';
+import { Archive, CheckCircle2, Pencil, Plus } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { DB_QUERY_KEY, useBusinessData, useBusinessMutations, useWorkspaceMeta } from '@/hooks/useBusinessData';
 import { useWorkspace } from '@/hooks/useWorkspace';
@@ -18,9 +18,76 @@ import { StatusBadge } from '@/components/ui/status-badge';
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 export function ProcurementOverviewPage() {
+  const { activeTenantId } = useAuth();
+  const { pushToast } = useWorkspace();
+  const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
   const { createPR } = useBusinessMutations();
   const [open, setOpen] = useState(false);
+  const [rfqOpen, setRfqOpen] = useState(false);
+  const [rfqPrId, setRfqPrId] = useState('');
+  const [rfqVendorId, setRfqVendorId] = useState('');
+  const [rfqRef, setRfqRef] = useState('');
+  const [rfqTotal, setRfqTotal] = useState('');
+  const [rfqNotes, setRfqNotes] = useState('');
+
+  const rfqsQ = useQuery({
+    queryKey: ['procurement-rfqs', activeTenantId],
+    enabled: Boolean(activeTenantId),
+    queryFn: () =>
+      apiRequest<{
+        items: {
+          id: string;
+          purchase_requisition_id: string | null;
+          requisition_number?: string | null;
+          vendor_id: string;
+          vendor_name: string;
+          vendor_quote_ref: string;
+          total_amount: string | number;
+          lead_time_days?: number | null;
+          payment_terms_days?: number | null;
+          is_selected: boolean;
+          status: string;
+        }[];
+      }>('/api/v1/procurement/rfqs', { tenantId: activeTenantId ?? undefined }),
+  });
+
+  const addRfqMut = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/procurement/rfqs', {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({
+          purchase_requisition_id: rfqPrId || null,
+          vendor_id: rfqVendorId,
+          vendor_quote_ref: rfqRef.trim(),
+          total_amount: Number(rfqTotal || 0),
+          notes: rfqNotes.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['procurement-rfqs', activeTenantId] });
+      pushToast('Vendor quote recorded', 'RFQ comparison updated.', 'success');
+      setRfqOpen(false);
+      setRfqRef('');
+      setRfqTotal('');
+      setRfqNotes('');
+    },
+    onError: (err: Error) => pushToast('Could not save quote', err.message, 'error'),
+  });
+
+  const selectRfqMut = useMutation({
+    mutationFn: (rfqId: string) =>
+      apiRequest(`/api/v1/procurement/rfqs/${rfqId}/select`, {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['procurement-rfqs', activeTenantId] });
+      pushToast('Quote selected', 'Selected vendor quote for PO conversion.', 'success');
+    },
+    onError: (err: Error) => pushToast('Selection blocked', err.message, 'error'),
+  });
 
   const form = useForm<CreatePurchaseRequestInput>({
     resolver: zodResolver(createPurchaseRequestSchema),
@@ -93,6 +160,113 @@ export function ProcurementOverviewPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle>RFQs &amp; Vendor Quotations Comparison</CardTitle>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={data.vendors.length === 0}
+            onClick={() => {
+              setRfqVendorId(data.vendors[0]?.id ?? '');
+              setRfqPrId(data.purchaseRequests[0]?.dbId ?? '');
+              setRfqOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" /> Record Vendor Quote
+          </Button>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <tr>
+                <TableHead>Quote Ref</TableHead>
+                <TableHead>PR #</TableHead>
+                <TableHead>Vendor</TableHead>
+                <TableHead>Lead Time</TableHead>
+                <TableHead className="text-right">Total</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Action</TableHead>
+              </tr>
+            </TableHeader>
+            <TableBody>
+              {(rfqsQ.data?.items ?? []).map((q) => (
+                <TableRow key={q.id}>
+                  <TableCell className="font-mono-num font-medium">{q.vendor_quote_ref}</TableCell>
+                  <TableCell className="font-mono-num text-ink-muted">{q.requisition_number || '—'}</TableCell>
+                  <TableCell>{q.vendor_name || q.vendor_id.slice(0, 8)}</TableCell>
+                  <TableCell className="font-mono-num text-ink-muted">{q.lead_time_days ?? '—'}d</TableCell>
+                  <TableCell className="text-right font-mono-num font-semibold">{formatINR(Number(q.total_amount || 0))}</TableCell>
+                  <TableCell><StatusBadge status={q.status.toUpperCase()} /></TableCell>
+                  <TableCell>
+                    {q.is_selected ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Selected
+                      </span>
+                    ) : (
+                      <Button size="sm" variant="secondary" disabled={selectRfqMut.isPending} onClick={() => selectRfqMut.mutate(q.id)}>
+                        Select Quote
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {(rfqsQ.data?.items ?? []).length === 0 && (
+                <TableRow><TableCell colSpan={7} className="py-6 text-center text-ink-muted">No vendor quotes recorded yet.</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={rfqOpen} onClose={() => setRfqOpen(false)} title="Record Vendor Quotation">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addRfqMut.mutate();
+          }}
+          className="space-y-3 text-[12.5px]"
+        >
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Vendor *</label>
+            <Select className="w-full" value={rfqVendorId} onChange={(e) => setRfqVendorId(e.target.value)}>
+              {data.vendors.map((v) => (
+                <option key={v.id} value={v.id}>{v.name}</option>
+              ))}
+            </Select>
+          </div>
+          {data.purchaseRequests.length > 0 && (
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Linked PR (optional)</label>
+              <Select className="w-full" value={rfqPrId} onChange={(e) => setRfqPrId(e.target.value)}>
+                <option value="">— Standalone RFQ —</option>
+                {data.purchaseRequests.map((pr) => (
+                  <option key={pr.dbId || pr.id} value={pr.dbId || ''}>{pr.id} · {pr.reason.slice(0, 40)}</option>
+                ))}
+              </Select>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Vendor Quote Ref *</label>
+              <Input required value={rfqRef} onChange={(e) => setRfqRef(e.target.value)} placeholder="VQ-2026-01" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Quoted Total (INR) *</label>
+              <Input required type="number" min="0" value={rfqTotal} onChange={(e) => setRfqTotal(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Commercial Terms / Notes</label>
+            <Input value={rfqNotes} onChange={(e) => setRfqNotes(e.target.value)} placeholder="Delivery terms, warranty, etc." />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setRfqOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={addRfqMut.isPending}>{addRfqMut.isPending ? 'Saving...' : 'Save Quote'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
       <Dialog open={open} onClose={() => setOpen(false)} title="Create Purchase Request">
         <form onSubmit={onSubmit} className="space-y-3 text-[12.5px]">
           <div>
@@ -131,11 +305,42 @@ export function VendorsPage() {
   const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
   const [open, setOpen] = useState(false);
+  const [editVendor, setEditVendor] = useState<{ id: string; name: string } | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editLeadTime, setEditLeadTime] = useState('7');
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [leadTime, setLeadTime] = useState('7');
+
+  const updateVendorMut = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/master/vendors/${editVendor!.id}`, {
+        method: 'PATCH',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({ name: editName.trim(), lead_time_days: Number(editLeadTime) || 7 }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
+      pushToast('Vendor updated', 'Supplier details saved.', 'success');
+      setEditVendor(null);
+    },
+    onError: (err: Error) => pushToast('Update failed', err.message, 'error'),
+  });
+
+  const archiveVendorMut = useMutation({
+    mutationFn: (vendorId: string) =>
+      apiRequest(`/api/v1/master/vendors/${vendorId}/archive`, {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
+      pushToast('Vendor archived', 'Supplier marked archived.', 'info');
+    },
+    onError: (err: Error) => pushToast('Archive failed', err.message, 'error'),
+  });
 
   const addMut = useMutation({
     mutationFn: () =>
@@ -175,7 +380,7 @@ export function VendorsPage() {
       <TableContainer>
         <Table>
           <TableHeader>
-            <tr><TableHead>Vendor</TableHead><TableHead>Terms</TableHead><TableHead>Open POs</TableHead><TableHead className="text-right">Payable</TableHead></tr>
+            <tr><TableHead>Vendor</TableHead><TableHead>Terms</TableHead><TableHead>Open POs</TableHead><TableHead className="text-right">Payable</TableHead><TableHead>Actions</TableHead></tr>
           </TableHeader>
           <TableBody>
             {data.vendors.map((v) => (
@@ -184,14 +389,55 @@ export function VendorsPage() {
                 <TableCell>{v.terms}</TableCell>
                 <TableCell className="font-mono-num">{v.openPOs}</TableCell>
                 <TableCell className="text-right font-mono-num">{formatINR(v.payable)}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setEditVendor({ id: v.id, name: v.name });
+                        setEditName(v.name);
+                        setEditLeadTime('7');
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={archiveVendorMut.isPending} onClick={() => archiveVendorMut.mutate(v.id)}>
+                      <Archive className="h-3.5 w-3.5" /> Archive
+                    </Button>
+                  </div>
+                </TableCell>
               </TableRow>
             ))}
             {data.vendors.length === 0 && (
-              <TableRow><TableCell colSpan={4} className="py-8 text-center text-ink-muted">No vendors yet. Click <strong>Add Vendor</strong> to create one.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="py-8 text-center text-ink-muted">No vendors yet. Click <strong>Add Vendor</strong> to create one.</TableCell></TableRow>
             )}
           </TableBody>
         </Table>
       </TableContainer>
+
+      <Dialog open={Boolean(editVendor)} onClose={() => setEditVendor(null)} title="Edit Vendor">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateVendorMut.mutate();
+          }}
+          className="space-y-3 text-[12.5px]"
+        >
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Supplier Name</label>
+            <Input required value={editName} onChange={(e) => setEditName(e.target.value)} />
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Lead Time (Days)</label>
+            <Input type="number" min="0" value={editLeadTime} onChange={(e) => setEditLeadTime(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setEditVendor(null)}>Cancel</Button>
+            <Button type="submit" disabled={updateVendorMut.isPending}>{updateVendorMut.isPending ? 'Saving...' : 'Save'}</Button>
+          </div>
+        </form>
+      </Dialog>
 
       <Dialog open={open} onClose={() => setOpen(false)} title="Add Vendor">
         <form

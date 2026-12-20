@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Construction, ExternalLink, Upload } from 'lucide-react';
+import { CheckCircle2, Construction, ExternalLink, Forward, Pencil, Plus, Sparkles, Upload, XCircle } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { DB_QUERY_KEY, useBusinessData, useBusinessMutations } from '@/hooks/useBusinessData';
 import { useWorkspace } from '@/hooks/useWorkspace';
 import { apiRequest } from '@/lib/apiClient';
+import { liveApi } from '@/lib/liveApi';
 import { supabase } from '@/lib/supabase';
 import type { ApprovalItem } from '@/types';
 import { formatINR } from '@/lib/utils';
@@ -13,16 +14,43 @@ import { LoadingSkeleton, PageHeader, liveQueryFallback } from '@/components/sha
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
-import { Textarea } from '@/components/ui/input';
+import { Input, Select, Textarea } from '@/components/ui/input';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 export function ApprovalsPage() {
+  const { activeTenantId } = useAuth();
+  const { pushToast } = useWorkspace();
+  const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
   const { decideApproval } = useBusinessMutations();
   const [tab, setTab] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
   const [active, setActive] = useState<{ item: ApprovalItem; decision: 'APPROVED' | 'REJECTED' } | null>(null);
+  const [delegateItem, setDelegateItem] = useState<ApprovalItem | null>(null);
+  const [delegateUserId, setDelegateUserId] = useState('');
   const [comment, setComment] = useState('');
+
+  const membersQ = useQuery({
+    queryKey: ['team-members-delegate', activeTenantId],
+    enabled: Boolean(activeTenantId) && Boolean(delegateItem),
+    queryFn: () => apiRequest<{ items: { user_id: string; full_name: string; email: string }[] }>('/api/v1/team/members', { tenantId: activeTenantId ?? undefined }),
+  });
+
+  const delegateMut = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/approvals/${delegateItem!.id}/delegate`, {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({ delegate_to_user_id: delegateUserId, comment }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
+      pushToast('Approval delegated', 'Assigned reviewer updated.', 'success');
+      setDelegateItem(null);
+      setComment('');
+    },
+    onError: (err: Error) => pushToast('Delegation blocked', err.message, 'error'),
+  });
 
   const liveFallback = liveQueryFallback({ isLoading, isError, data, error, refetch });
   if (liveFallback) return liveFallback;
@@ -65,6 +93,9 @@ export function ApprovalsPage() {
                     <div className="flex gap-1">
                       <Button size="sm" onClick={() => { setActive({ item: a, decision: 'APPROVED' }); setComment(''); }}>Approve</Button>
                       <Button variant="secondary" size="sm" onClick={() => { setActive({ item: a, decision: 'REJECTED' }); setComment(''); }}>Reject</Button>
+                      <Button variant="ghost" size="sm" onClick={() => { setDelegateItem(a); setDelegateUserId(''); setComment(''); }} title="Delegate">
+                        <Forward className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   ) : (
                     <span className="text-[11px] text-ink-muted">{a.decisionBy || 'Processed'}</span>
@@ -103,6 +134,31 @@ export function ApprovalsPage() {
           </div>
         </div>
       </Dialog>
+
+      <Dialog open={Boolean(delegateItem)} onClose={() => setDelegateItem(null)} title={`Delegate ${delegateItem?.ref ?? ''}`}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            delegateMut.mutate();
+          }}
+          className="space-y-3 text-[12.5px]"
+        >
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Delegate To Team Member *</label>
+            <Select className="w-full" required value={delegateUserId} onChange={(e) => setDelegateUserId(e.target.value)}>
+              <option value="">Select reviewer...</option>
+              {(membersQ.data?.items ?? []).map((m) => (
+                <option key={m.user_id} value={m.user_id}>{m.full_name} ({m.email})</option>
+              ))}
+            </Select>
+          </div>
+          <Textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Delegation note..." />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setDelegateItem(null)}>Cancel</Button>
+            <Button type="submit" disabled={!delegateUserId || delegateMut.isPending}>Delegate</Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }
@@ -113,6 +169,42 @@ export function DocumentsPage() {
   const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
   const [uploading, setUploading] = useState(false);
+  const [extractingDocId, setExtractingDocId] = useState<string | null>(null);
+  const [editingJob, setEditingJob] = useState<{
+    id: string;
+    vendor_name: string;
+    document_number: string;
+    po_number: string;
+    total_amount: string;
+  } | null>(null);
+
+  const extractionsQ = useQuery({
+    queryKey: ['document-extractions', activeTenantId],
+    enabled: Boolean(activeTenantId),
+    queryFn: () => liveApi.listDocumentExtractions(activeTenantId ?? undefined),
+  });
+
+  const extractMut = useMutation({
+    mutationFn: (docId: string) => liveApi.extractDocument(docId, undefined, activeTenantId ?? undefined),
+    onMutate: (docId) => setExtractingDocId(docId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['document-extractions', activeTenantId] });
+      pushToast('Extraction complete', 'Extracted fields queued for human review below.', 'success');
+    },
+    onError: (err: Error) => pushToast('Extraction failed', err.message, 'error'),
+    onSettled: () => setExtractingDocId(null),
+  });
+
+  const reviewMut = useMutation({
+    mutationFn: ({ jobId, decision, editsJson }: { jobId: string; decision: 'approved' | 'rejected' | 'corrected'; editsJson?: Record<string, unknown> }) =>
+      liveApi.reviewExtractionJob(jobId, decision, editsJson ?? {}, activeTenantId ?? undefined),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: ['document-extractions', activeTenantId] });
+      pushToast(`Extraction ${vars.decision}`, 'Review status saved to audit log.', 'success');
+      setEditingJob(null);
+    },
+    onError: (err: Error) => pushToast('Review failed', err.message, 'error'),
+  });
 
   const handleDownload = async (bucketName: string, storageKey: string, title: string) => {
     if (!activeTenantId || !storageKey) return;
@@ -199,13 +291,28 @@ export function DocumentsPage() {
                 <TableCell className="font-mono-num text-ink-muted">{d.uploaded}</TableCell>
                 <TableCell><StatusBadge status={d.extraction || d.flag} /></TableCell>
                 <TableCell>
-                  {d.storageKey ? (
-                    <Button variant="secondary" size="sm" onClick={() => handleDownload(d.bucketName || 'business-documents', d.storageKey!, d.name)}>
-                      <ExternalLink className="h-3 w-3" /> Open
-                    </Button>
-                  ) : (
-                    <span className="text-[11px] text-ink-muted">No file</span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {d.storageKey ? (
+                      <>
+                        <Button variant="secondary" size="sm" onClick={() => handleDownload(d.bucketName || 'business-documents', d.storageKey!, d.name)}>
+                          <ExternalLink className="h-3 w-3" /> Open
+                        </Button>
+                        {d.dbId && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={extractingDocId === d.dbId}
+                            onClick={() => extractMut.mutate(d.dbId!)}
+                          >
+                            <Sparkles className="h-3 w-3 text-brand-teal" />
+                            {extractingDocId === d.dbId ? 'Extracting...' : 'Extract (AI)'}
+                          </Button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[11px] text-ink-muted">No file</span>
+                    )}
+                  </div>
                 </TableCell>
               </TableRow>
             ))}
@@ -215,18 +322,194 @@ export function DocumentsPage() {
           </TableBody>
         </Table>
       </TableContainer>
+
+      <div className="mt-8">
+        <h3 className="mb-2 text-[14px] font-semibold text-ink-primary">
+          Extraction Review Queue ({(extractionsQ.data?.items ?? []).filter((j) => j.review_status === 'pending_review').length} pending)
+        </h3>
+        <TableContainer>
+          <Table>
+            <TableHeader>
+              <tr>
+                <TableHead>Document</TableHead>
+                <TableHead>Extracted Summary</TableHead>
+                <TableHead>Confidence</TableHead>
+                <TableHead>Exceptions</TableHead>
+                <TableHead>Review Status</TableHead>
+                <TableHead>Action</TableHead>
+              </tr>
+            </TableHeader>
+            <TableBody>
+              {(extractionsQ.data?.items ?? []).map((job) => {
+                const ext = job.extracted_json ?? {};
+                const confNum = job.confidence_score !== null ? Number(job.confidence_score) : null;
+                return (
+                  <TableRow key={job.id}>
+                    <TableCell>
+                      <div className="font-medium">{job.document_title || job.document_id.slice(0, 8)}</div>
+                      <div className="font-mono-num text-[10.5px] text-ink-muted">{job.extractor_type}</div>
+                    </TableCell>
+                    <TableCell className="max-w-xs text-[12px] text-ink-secondary">
+                      <div>
+                        {typeof ext.vendor_name === 'string' && ext.vendor_name ? `Vendor: ${ext.vendor_name} · ` : ''}
+                        {typeof ext.document_number === 'string' && ext.document_number ? `Doc #: ${ext.document_number} · ` : ''}
+                        {ext.total_amount !== undefined && ext.total_amount !== null ? `Total: ${ext.currency ?? 'INR'} ${ext.total_amount}` : ''}
+                      </div>
+                      {typeof ext.notes === 'string' && ext.notes && <div className="mt-0.5 truncate text-[11px] text-ink-muted">{ext.notes}</div>}
+                    </TableCell>
+                    <TableCell className="font-mono-num text-[12px]">
+                      {confNum !== null ? `${Math.round(confNum * 100)}%` : '—'}
+                    </TableCell>
+                    <TableCell className="max-w-xs text-[11px]">
+                      {(job.exceptions ?? []).length > 0 ? (
+                        <ul className="space-y-0.5 text-amber-700">
+                          {job.exceptions.map((ex, idx) => (
+                            <li key={idx}>• {ex.code}: {ex.message}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span className="text-emerald-600">None</span>
+                      )}
+                    </TableCell>
+                    <TableCell><StatusBadge status={job.review_status.toUpperCase()} /></TableCell>
+                    <TableCell>
+                      {job.review_status === 'pending_review' ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              setEditingJob({
+                                id: job.id,
+                                vendor_name: typeof ext.vendor_name === 'string' ? ext.vendor_name : '',
+                                document_number: typeof ext.document_number === 'string' ? ext.document_number : '',
+                                po_number: typeof ext.po_number === 'string' ? ext.po_number : '',
+                                total_amount: ext.total_amount !== undefined && ext.total_amount !== null ? String(ext.total_amount) : '',
+                              })
+                            }
+                          >
+                            <Pencil className="h-3 w-3" /> Edit
+                          </Button>
+                          <Button size="sm" variant="secondary" disabled={reviewMut.isPending} onClick={() => reviewMut.mutate({ jobId: job.id, decision: 'approved' })}>
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Approve
+                          </Button>
+                          <Button size="sm" variant="ghost" disabled={reviewMut.isPending} onClick={() => reviewMut.mutate({ jobId: job.id, decision: 'rejected' })}>
+                            <XCircle className="h-3.5 w-3.5 text-red-500" /> Reject
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-ink-muted">Reviewed</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {(extractionsQ.data?.items ?? []).length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={6} className="py-6 text-center text-ink-muted">
+                    No document extractions yet. Click <strong>Extract (AI)</strong> on any uploaded document above.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </div>
+
+      <Dialog open={Boolean(editingJob)} onClose={() => setEditingJob(null)} title="Correct &amp; Approve Extraction">
+        {editingJob && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              reviewMut.mutate({
+                jobId: editingJob.id,
+                decision: 'corrected',
+                editsJson: {
+                  vendor_name: editingJob.vendor_name.trim() || null,
+                  document_number: editingJob.document_number.trim() || null,
+                  po_number: editingJob.po_number.trim() || null,
+                  total_amount: editingJob.total_amount ? Number(editingJob.total_amount) : null,
+                },
+              });
+            }}
+            className="space-y-3 text-[12.5px]"
+          >
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Vendor Name</label>
+              <Input value={editingJob.vendor_name} onChange={(e) => setEditingJob({ ...editingJob, vendor_name: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block font-medium text-ink-secondary">Document #</label>
+                <Input value={editingJob.document_number} onChange={(e) => setEditingJob({ ...editingJob, document_number: e.target.value })} />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-ink-secondary">PO #</label>
+                <Input value={editingJob.po_number} onChange={(e) => setEditingJob({ ...editingJob, po_number: e.target.value })} />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Total Amount</label>
+              <Input type="number" step="0.01" value={editingJob.total_amount} onChange={(e) => setEditingJob({ ...editingJob, total_amount: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setEditingJob(null)}>Cancel</Button>
+              <Button type="submit" disabled={reviewMut.isPending}>Save Corrections</Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   );
 }
 
 export function WorkflowsPage() {
+  const { activeTenantId } = useAuth();
+  const { pushToast } = useWorkspace();
+  const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
+  const [open, setOpen] = useState(false);
+  const [wfKey, setWfKey] = useState('');
+  const [wfName, setWfName] = useState('');
+  const [entityType, setEntityType] = useState('purchase_requisition');
+  const [threshold, setThreshold] = useState('50000');
+  const [approverRole, setApproverRole] = useState('finance_manager');
+  const [escalationHours, setEscalationHours] = useState('24');
+
+  const createWfMut = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/workflows', {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({
+          workflow_key: wfKey.trim(),
+          name: wfName.trim(),
+          entity_type: entityType,
+          threshold_amount: Number(threshold || 0),
+          approver_role: approverRole,
+          escalation_hours: Number(escalationHours || 24),
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
+      pushToast('Workflow rule saved', 'Approval threshold & escalation rule created.', 'success');
+      setOpen(false);
+      setWfKey('');
+      setWfName('');
+    },
+    onError: (err: Error) => pushToast('Save failed', err.message, 'error'),
+  });
+
   const liveFallback = liveQueryFallback({ isLoading, isError, data, error, refetch });
   if (liveFallback) return liveFallback;
   if (!data) return <LoadingSkeleton />;
   return (
     <div>
-      <PageHeader title="Workflows" description="Approval workflows configured for this company." />
+      <PageHeader
+        title="Workflows"
+        description="Approval rules, amount thresholds, and escalation policies."
+        actions={<Button onClick={() => setOpen(true)}><Plus className="h-3.5 w-3.5" /> New Workflow Rule</Button>}
+      />
       <TableContainer>
         <Table>
           <TableHeader><tr><TableHead>ID</TableHead><TableHead>Workflow</TableHead><TableHead>Entity</TableHead><TableHead>Updated</TableHead><TableHead>Status</TableHead></tr></TableHeader>
@@ -246,6 +529,61 @@ export function WorkflowsPage() {
           </TableBody>
         </Table>
       </TableContainer>
+
+      <Dialog open={open} onClose={() => setOpen(false)} title="Create Workflow Rule">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createWfMut.mutate();
+          }}
+          className="space-y-3 text-[12.5px]"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Rule Key *</label>
+              <Input required value={wfKey} onChange={(e) => setWfKey(e.target.value)} placeholder="high_value_pr" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Entity Type</label>
+              <Select className="w-full" value={entityType} onChange={(e) => setEntityType(e.target.value)}>
+                <option value="purchase_requisition">purchase_requisition</option>
+                <option value="purchase_order">purchase_order</option>
+                <option value="quotation">quotation</option>
+                <option value="journal_entry">journal_entry</option>
+                <option value="leave_request">leave_request</option>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Rule Name *</label>
+            <Input required value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="High Value PR Approval" />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Threshold (INR)</label>
+              <Input type="number" min="0" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Approver Role</label>
+              <Select className="w-full" value={approverRole} onChange={(e) => setApproverRole(e.target.value)}>
+                <option value="finance_manager">finance_manager</option>
+                <option value="sales_manager">sales_manager</option>
+                <option value="procurement_manager">procurement_manager</option>
+                <option value="hr_manager">hr_manager</option>
+                <option value="approver">approver</option>
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">Escalation (hrs)</label>
+              <Input type="number" min="1" value={escalationHours} onChange={(e) => setEscalationHours(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={createWfMut.isPending}>{createWfMut.isPending ? 'Saving...' : 'Create Rule'}</Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

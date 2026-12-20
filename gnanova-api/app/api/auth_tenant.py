@@ -251,11 +251,19 @@ async def onboard_tenant(payload: CreateTenantInput, auth: AuthContext = Depends
 
     await ensure_role_permissions(tenant_id)
 
-    # Starter AI Agents & L2 governance policies
+    # Starter AI Agents & L2 governance policies (blueprint agent set)
+    # NOTE: Collections runs under the finance DB domain because
+    # ai_agents.agent_domain has no 'collections' CHECK value; it is resolved
+    # by agent_key in app/api/agents.py.
     for key, name, domain, desc in (
-        ("business_orchestrator", "Business Orchestrator", "orchestrator", "Routes authorized requests across departments."),
+        ("business_orchestrator", "Business Orchestrator", "orchestrator", "Cross-department planner: routes questions to specialist agents and ranks actions by urgency and money impact."),
         ("sales_agent", "Sales Agent", "sales", "Queries live leads, pipeline, follow-ups, and overdue AR."),
         ("hr_assistant", "HR Assistant", "hr", "Queries attendance, leave policies, and validates payroll drafts."),
+        ("cfo_agent", "CFO Agent", "finance", "Cash position, payables/receivables pressure, expenses, and posted-journal profit summary."),
+        ("procurement_agent", "Procurement Agent", "procurement", "Open requisitions, purchase orders, vendor concentration, and supplier-invoice match exceptions."),
+        ("inventory_agent", "Inventory Agent", "inventory", "Available stock, low-stock replenishment, stock movements, slow-moving ageing, counts and adjustments."),
+        ("collections_agent", "Collections Agent", "finance", "Ageing-bucketed overdue receivables worklist and payment-reminder drafts for human review."),
+        ("document_agent", "Document Agent", "documents", "Document register, classification, versions, and missing-file exceptions. OCR text extraction is not enabled."),
     ):
         agent = await supabase_client.insert(
             "ai_agents",

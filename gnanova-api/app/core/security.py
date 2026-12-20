@@ -18,6 +18,7 @@ class AuthContext:
     is_owner: bool = False
     all_branches: bool = False
     permissions: set[str] = field(default_factory=set)
+    system_service_role: bool = False
 
     def has_permission(self, key: str) -> bool:
         return self.is_owner or key in self.permissions

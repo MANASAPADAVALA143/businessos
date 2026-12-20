@@ -1092,26 +1092,27 @@ BEGIN
             (v_tenant_id, v_tmp_id, 'outbound', 'seed.n8n.sales_followup.v1',  '{"simulated":true,"note":"Demo sales draft"}', 'succeeded', 1, now() - interval '1 hour',  now() - interval '1 hour');
     END IF;
 
-    -- Ensure core AI agents & active policies exist (capped at L2, check by domain to avoid duplicates)
-    FOR v_i IN 1..3 LOOP
+    -- Ensure core AI agents & active policies exist (capped at L2, keyed by agent_key;
+    -- Collections runs under the finance DB domain, so domain alone is not unique)
+    FOR v_i IN 1..8 LOOP
         IF NOT EXISTS (
             SELECT 1 FROM public.ai_agents
             WHERE tenant_id = v_tenant_id
-              AND agent_domain = (ARRAY['orchestrator','sales','hr'])[v_i]
+              AND agent_key = (ARRAY['business_orchestrator','sales_agent','hr_assistant','cfo_agent','procurement_agent','inventory_agent','collections_agent','document_agent'])[v_i]
         ) THEN
             INSERT INTO public.ai_agents (tenant_id, agent_key, name, agent_domain, description, is_enabled, status, created_by, updated_by)
             VALUES (
                 v_tenant_id,
-                (ARRAY['business_orchestrator','sales_agent','hr_assistant'])[v_i],
-                (ARRAY['Business Orchestrator','Sales Agent','HR Assistant'])[v_i],
-                (ARRAY['orchestrator','sales','hr'])[v_i],
-                (ARRAY['Cross-department executive planner & router','Pipeline, overdue follow-ups, quote drafts, customer intelligence.','Attendance, leave, payroll variance, and cited policy Q&A.'])[v_i],
+                (ARRAY['business_orchestrator','sales_agent','hr_assistant','cfo_agent','procurement_agent','inventory_agent','collections_agent','document_agent'])[v_i],
+                (ARRAY['Business Orchestrator','Sales Agent','HR Assistant','CFO Agent','Procurement Agent','Inventory Agent','Collections Agent','Document Agent'])[v_i],
+                (ARRAY['orchestrator','sales','hr','finance','procurement','inventory','finance','documents'])[v_i],
+                (ARRAY['Cross-department executive planner & router','Pipeline, overdue follow-ups, quote drafts, customer intelligence.','Attendance, leave, payroll variance, and cited policy Q&A.','Cash position, payables/receivables pressure, expenses, and posted-journal profit summary.','Open requisitions, purchase orders, vendor concentration, and supplier-invoice match exceptions.','Available stock, low-stock replenishment, stock movements, slow-moving ageing, counts and adjustments.','Ageing-bucketed overdue receivables worklist and payment-reminder drafts for human review.','Document register, classification, versions, and missing-file exceptions. OCR text extraction is not enabled.'])[v_i],
                 true, 'active', v_user_id, v_user_id
             )
             ON CONFLICT (tenant_id, agent_key) DO NOTHING;
         END IF;
 
-        SELECT id INTO v_tmp_id FROM public.ai_agents WHERE tenant_id = v_tenant_id AND agent_domain = (ARRAY['orchestrator','sales','hr'])[v_i] ORDER BY created_at ASC LIMIT 1;
+        SELECT id INTO v_tmp_id FROM public.ai_agents WHERE tenant_id = v_tenant_id AND agent_key = (ARRAY['business_orchestrator','sales_agent','hr_assistant','cfo_agent','procurement_agent','inventory_agent','collections_agent','document_agent'])[v_i] ORDER BY created_at ASC LIMIT 1;
         IF v_tmp_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.agent_policies WHERE tenant_id = v_tenant_id AND agent_id = v_tmp_id AND is_active = true) THEN
             INSERT INTO public.agent_policies (tenant_id, agent_id, policy_version, max_autonomy_level, kill_switch_enabled, is_active, created_by, updated_by)
             VALUES (v_tenant_id, v_tmp_id, 1, 'L2', false, true, v_user_id, v_user_id);

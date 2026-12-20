@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from contextvars import ContextVar
 from typing import Any
@@ -8,6 +9,7 @@ from fastapi import HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+logger = logging.getLogger("gnanova.api")
 correlation_id_ctx: ContextVar[str] = ContextVar("correlation_id", default="")
 
 
@@ -65,7 +67,18 @@ def register_exception_handlers(app: Any) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def unhandled_error_handler(_request: Request, _exc: Exception) -> JSONResponse:
+    async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "unhandled_server_error",
+            extra={
+                "structured": {
+                    "correlation_id": correlation_id_ctx.get() or "",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "error_type": exc.__class__.__name__,
+                }
+            },
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=error_envelope("INTERNAL_ERROR", "An unexpected server error occurred."),

@@ -353,3 +353,36 @@ async def record_customer_receipt(
     result = {"receipt": receipt, "invoice_id": invoice_id, "new_paid_amount": str(new_paid), "invoice_status": new_status}
     await store_idempotency(ctx, f"sales.receipt:{invoice_id}", idempotency_key, payload.model_dump(mode="json"), result, resource_type="customer_receipts", resource_id=receipt["id"])
     return result
+
+
+@router.post("/orders/{order_id}/cancel")
+async def cancel_sales_order(
+    order_id: str,
+    ctx: AuthContext = Depends(require_permission("sales_orders.write")),
+) -> dict:
+    """Cancels an unfulfilled sales order and releases active stock reservations (Blueprint §3.3)."""
+    rows = await supabase_client.select(
+        "sales_orders",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{order_id}", "select": "*", "limit": "1"},
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", "Sales order not found.", status_code=404)
+    so = rows[0]
+    if so.get("status") in {"fulfilled", "invoiced", "closed", "cancelled"}:
+        raise DomainError("INVALID_STATE", f"Cannot cancel sales order in status '{so.get('status')}'.", status_code=409)
+
+    await supabase_client.update(
+        "stock_reservations",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "sales_order_id": f"eq.{order_id}", "status": "eq.active"},
+        {"status": "released", "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    updated = await supabase_client.update(
+        "sales_orders",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{order_id}"},
+        {"status": "cancelled", "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="SALES_ORDER_CANCELLED", entity_type="sales_orders", entity_id=order_id, before_state={"status": so.get("status")}, after_state={"status": "cancelled"})
+    return updated[0]

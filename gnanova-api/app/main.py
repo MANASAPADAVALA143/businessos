@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import time
 import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import (
@@ -28,9 +30,22 @@ from app.core.config import get_settings
 from app.core.errors import correlation_id_ctx, error_envelope, register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.core.rate_limit import rate_limiter
+from app.core.supabase_client import supabase_client
+from app.services.automation_engine import start_automation_worker, stop_automation_worker
 
 settings = get_settings()
 logger = configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    start_automation_worker()
+    try:
+        yield
+    finally:
+        await stop_automation_worker()
+        await supabase_client.aclose()
+
 
 _docs_enabled = settings.app_env.lower() not in {"production", "prod"}
 app = FastAPI(
@@ -39,8 +54,10 @@ app = FastAPI(
     description="Production-grade multi-tenant FastAPI backend for GNANOVA Agentic Business OS (Supabase PostgreSQL + RLS).",
     openapi_url=f"{settings.api_v1_prefix}/openapi.json" if _docs_enabled else None,
     docs_url="/docs" if _docs_enabled else None,
+    lifespan=lifespan,
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -48,6 +65,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("X-Forwarded-For", "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    x_real = request.headers.get("X-Real-IP", "").strip()
+    if x_real:
+        return x_real
+    return request.client.host if request.client else "unknown"
 
 
 @app.middleware("http")
@@ -59,7 +86,7 @@ async def security_observability_middleware(request: Request, call_next):
 
     # Rate limit API routes (skip liveness/readiness probes)
     if path.startswith(settings.api_v1_prefix) and not path.startswith(f"{settings.api_v1_prefix}/health"):
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _client_ip(request)
         is_sensitive = "/auth/onboarding" in path or "/team/invitations" in path
         limit = settings.auth_rate_limit_per_minute if is_sensitive else settings.rate_limit_per_minute
         bucket = f"{client_ip}:{'auth' if is_sensitive else 'api'}"
@@ -84,6 +111,8 @@ async def security_observability_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if not _docs_enabled:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if path.startswith(settings.api_v1_prefix):
         response.headers["Cache-Control"] = "no-store"
 

@@ -22,13 +22,13 @@ ROLE_PERMISSION_KEYS: dict[str, set[str] | None] = {
         "procurement.read", "procurement.request", "procurement.manage", "procurement.approve",
         "vendors.read", "vendors.write",
         "products.read", "inventory.read", "inventory.receive",
-        "workflows.read", "documents.read", "master.read",
+        "workflows.read", "documents.read", "master.read", "agents.read",
     },
     "warehouse_manager": {
         "inventory.read", "inventory.reserve", "inventory.transfer", "inventory.adjust",
         "inventory.count", "inventory.receive",
         "fulfilment.manage", "fulfilment.dispatch",
-        "products.read", "warehouses.manage", "sales_orders.read", "documents.read",
+        "products.read", "warehouses.manage", "sales_orders.read", "documents.read", "agents.read",
     },
     "finance_manager": {
         "finance.read", "finance.journals.read", "finance.journals.write", "finance.journals.post",
@@ -52,7 +52,7 @@ ROLE_PERMISSION_KEYS: dict[str, set[str] | None] = {
         "hr.employees.read", "hr.leave.read", "hr.attendance.read", "hr.expenses.read", "documents.read",
     },
     "approver": {
-        "workflows.read", "workflows.act", "agents.approve", "documents.read",
+        "workflows.read", "workflows.act", "agents.read", "agents.approve", "documents.read",
     },
     "auditor": {
         "audit.read", "tenant.org.read", "master.read", "products.read", "customers.read",

@@ -152,7 +152,7 @@ export function LandingPage() {
         <div>
           <h2 className="text-2xl font-bold text-[#0b162c]">AI Agents with Strict Guardrails</h2>
           <p className="mt-2 text-sm text-slate-600">
-            Specialist HR Assistant, Sales Agent, and Business Orchestrator powered by LangGraph. Operating at L0–L2 autonomy only in MVP.
+            Specialist Business Orchestrator, CFO, Sales, Procurement, Inventory, Collections, Document, and HR Agents powered by LangGraph — strictly scoped by user role and capped at L0–L2 autonomy in MVP.
           </p>
           <ul className="mt-5 space-y-2.5 text-xs text-slate-700">
             {[

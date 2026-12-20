@@ -344,9 +344,11 @@ export function AppShell() {
         </header>
 
         <main className="flex-1 overflow-y-auto px-4 py-6 lg:px-7">
-          {!moduleDenied && activeNavItem?.subNav && activeNavItem.subNav.length > 1 && (
+          {!moduleDenied && activeNavItem?.subNav && activeNavItem.subNav.filter((t) => !t.permission || hasPermission(t.permission)).length > 1 && (
             <div className="mb-6 flex items-center gap-1 overflow-x-auto rounded-xl border border-border-subtle bg-surface-subtle p-1 w-fit max-w-full">
-              {activeNavItem.subNav.map((tab) => (
+              {activeNavItem.subNav
+                .filter((tab) => !tab.permission || hasPermission(tab.permission))
+                .map((tab) => (
                 <NavLink
                   key={tab.to}
                   to={tab.to}
@@ -372,7 +374,7 @@ export function AppShell() {
               <div className="mx-auto mt-10 max-w-lg rounded-xl border border-border-subtle bg-surface p-6 text-center">
                 <div className="text-[15px] font-semibold text-ink-primary">This role cannot open this module</div>
                 <p className="mt-2 text-[13px] text-ink-muted">
-                  Your current role does not include <span className="font-mono">{activeNavItem.permission}</span>.
+                  Your current role does not include <span className="font-mono">{activeNavItem?.permission ?? 'module access'}</span>.
                   Sign out and use another role demo button to test a different workspace view.
                 </p>
                 <Button className="mt-4" onClick={() => navigate('/')}>

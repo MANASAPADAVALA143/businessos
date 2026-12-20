@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
+from app.core.audit import write_audit_log
 from app.core.errors import DomainError
 from app.core.security import AuthContext, get_tenant_context, require_permission
 from app.core.supabase_client import supabase_client
@@ -152,6 +153,71 @@ async def update_lead_stage(
     if not rows:
         raise DomainError("NOT_FOUND", f"Lead {lead_id} not found in active tenant.", status_code=404)
     return rows[0]
+
+
+@router.post("/sales/leads/{lead_id}/convert")
+async def convert_lead_to_customer(
+    lead_id: str,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    """Converts a lead/opportunity into a customer without creating duplicate records (Blueprint §3.2)."""
+    leads = await supabase_client.select(
+        "leads",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead_id}", "select": "*", "limit": "1"},
+        access_token=ctx.access_token,
+    )
+    if not leads:
+        raise DomainError("NOT_FOUND", f"Lead {lead_id} not found.", status_code=404)
+    lead = leads[0]
+    if lead.get("converted_customer_id"):
+        custs = await supabase_client.select(
+            "customers",
+            params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead['converted_customer_id']}", "select": "*", "limit": "1"},
+            access_token=ctx.access_token,
+        )
+        return {"customer": custs[0] if custs else None, "lead": lead, "already_converted": True}
+
+    target_name = str(lead.get("company_name") or lead.get("contact_name") or "Converted Account").strip()
+    target_email = str(lead.get("email") or "").strip().lower()
+    existing_custs = await supabase_client.select(
+        "customers",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "limit": "300"},
+        access_token=ctx.access_token,
+    )
+    matched = next(
+        (
+            c
+            for c in existing_custs
+            if (target_email and str(c.get("email") or "").strip().lower() == target_email)
+            or str(c.get("name") or "").strip().lower() == target_name.lower()
+        ),
+        None,
+    )
+    if matched:
+        customer = matched
+    else:
+        customer = await supabase_client.insert(
+            "customers",
+            {
+                "tenant_id": ctx.tenant_id,
+                "customer_code": f"CUST-{lead_id[:6].upper()}",
+                "name": target_name,
+                "email": lead.get("email"),
+                "phone": lead.get("phone"),
+                "owner_user_id": ctx.user_id,
+                "created_by": ctx.user_id,
+                "updated_by": ctx.user_id,
+            },
+            access_token=ctx.access_token,
+        )
+    updated_lead = await supabase_client.update(
+        "leads",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead_id}"},
+        {"status": "converted", "converted_customer_id": customer["id"], "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="LEAD_CONVERTED", entity_type="leads", entity_id=lead_id, after_state={"customer_id": customer["id"], "reused_existing": bool(matched)})
+    return {"customer": customer, "lead": updated_lead[0] if updated_lead else lead, "reused_existing": bool(matched)}
 
 
 @router.get("/sales/quotations")

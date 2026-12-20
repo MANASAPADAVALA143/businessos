@@ -483,3 +483,108 @@ async def record_supplier_payment(
         )
     await write_audit_log(ctx, action="AP_PAYMENT_RECORDED", entity_type="supplier_payments", entity_id=payment["id"], after_state={"ap_id": ap_id, "amount": str(payload.amount)})
     return {"payment": payment, "accounts_payable": updated[0] if updated else ap}
+
+
+# ---------------------------------------------------------------------------
+# RFQs & Vendor Quotation Comparison (Blueprint §3.4)
+# ---------------------------------------------------------------------------
+class CreateRFQQuotePayload(BaseModel):
+    purchase_requisition_id: str | None = None
+    vendor_id: str
+    vendor_quote_ref: str = Field(min_length=2, max_length=80)
+    total_amount: Decimal = Field(ge=0)
+    valid_until: date | None = None
+    notes: str | None = Field(default=None, max_length=400)
+
+
+@router.get("/rfqs")
+async def list_rfq_quotes(ctx: AuthContext = Depends(require_permission("procurement.read"))) -> dict:
+    quotes = await supabase_client.select(
+        "vendor_quotations",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    vendors = await supabase_client.select(
+        "vendors",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,name,lead_time_days,payment_terms_days", "limit": "200"},
+        access_token=ctx.access_token,
+    )
+    prs = await supabase_client.select(
+        "purchase_requisitions",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,requisition_number", "limit": "200"},
+        access_token=ctx.access_token,
+    )
+    vmap = {v["id"]: v for v in vendors}
+    prmap = {p["id"]: p.get("requisition_number") for p in prs}
+    items = [
+        {
+            **q,
+            "vendor_name": (vmap.get(q.get("vendor_id") or "") or {}).get("name", ""),
+            "lead_time_days": (vmap.get(q.get("vendor_id") or "") or {}).get("lead_time_days"),
+            "payment_terms_days": (vmap.get(q.get("vendor_id") or "") or {}).get("payment_terms_days"),
+            "requisition_number": prmap.get(q.get("purchase_requisition_id") or ""),
+        }
+        for q in quotes
+    ]
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/rfqs", status_code=201)
+async def create_rfq_quote(
+    payload: CreateRFQQuotePayload,
+    ctx: AuthContext = Depends(require_permission("procurement.manage")),
+) -> dict:
+    row = await supabase_client.insert(
+        "vendor_quotations",
+        {
+            "tenant_id": ctx.tenant_id,
+            "purchase_requisition_id": payload.purchase_requisition_id or None,
+            "vendor_id": payload.vendor_id,
+            "vendor_quote_ref": payload.vendor_quote_ref.strip(),
+            "total_amount": str(payload.total_amount),
+            "valid_until": payload.valid_until.isoformat() if payload.valid_until else None,
+            "status": "received",
+            "notes": payload.notes,
+            "created_by": ctx.user_id,
+        },
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="RFQ_QUOTE_RECORDED", entity_type="vendor_quotations", entity_id=row["id"], after_state={"vendor_id": payload.vendor_id, "total_amount": str(payload.total_amount)})
+    return row
+
+
+@router.post("/rfqs/{rfq_id}/select")
+async def select_rfq_quote(
+    rfq_id: str,
+    ctx: AuthContext = Depends(require_permission("procurement.approve")),
+) -> dict:
+    rows = await supabase_client.select(
+        "vendor_quotations",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{rfq_id}", "select": "*", "limit": "1"},
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", "Vendor quotation not found.", status_code=404)
+    target = rows[0]
+    if target.get("purchase_requisition_id"):
+        siblings = await supabase_client.select(
+            "vendor_quotations",
+            params={"tenant_id": f"eq.{ctx.tenant_id}", "purchase_requisition_id": f"eq.{target['purchase_requisition_id']}", "select": "id"},
+            access_token=ctx.access_token,
+        )
+        for sib in siblings:
+            if sib["id"] != rfq_id:
+                await supabase_client.update(
+                    "vendor_quotations",
+                    {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{sib['id']}"},
+                    {"is_selected": False, "status": "rejected"},
+                    access_token=ctx.access_token,
+                )
+    updated = await supabase_client.update(
+        "vendor_quotations",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{rfq_id}"},
+        {"is_selected": True, "status": "selected"},
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="RFQ_QUOTE_SELECTED", entity_type="vendor_quotations", entity_id=rfq_id)
+    return updated[0]

@@ -608,6 +608,19 @@ export function SalesOrdersFullPage() {
     onError: (err: Error) => pushToast('Invoice blocked', err.message, 'error'),
   });
 
+  const cancelMut = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest(`/api/v1/sales/orders/${orderId}/cancel`, {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+      }),
+    onSuccess: () => {
+      invalidate();
+      pushToast('Order cancelled', 'Sales order cancelled and stock reservations released.', 'warning');
+    },
+    onError: (err: Error) => pushToast('Cancel failed', err.message, 'error'),
+  });
+
   if (ordersQ.isLoading || customersQ.isLoading) return <LoadingSkeleton />;
   if (ordersQ.isError || customersQ.isError) return <QueryError message="Unable to load sales orders." onRetry={() => { void ordersQ.refetch(); void customersQ.refetch(); }} />;
   const orders = ordersQ.data?.items ?? [];
@@ -693,6 +706,16 @@ export function SalesOrdersFullPage() {
                           onClick={() => invoiceMut.mutate(o.id)}
                         >
                           <FileText className="h-3 w-3" /> Generate Invoice
+                        </Button>
+                      )}
+                      {['draft', 'confirmed', 'partially_fulfilled'].includes(o.status) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={cancelMut.isPending}
+                          onClick={() => cancelMut.mutate(o.id)}
+                        >
+                          <Trash2 className="h-3 w-3 text-red-500" /> Cancel
                         </Button>
                       )}
                     </div>

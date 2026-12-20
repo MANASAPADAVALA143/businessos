@@ -133,6 +133,88 @@ async def create_vendor(
     return row
 
 
+class UpdatePartyPayload(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    email: str | None = None
+    phone: str | None = None
+    tax_id: str | None = None
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    credit_limit: Decimal | None = Field(default=None, ge=0)
+    lead_time_days: int | None = Field(default=None, ge=0, le=365)
+
+
+@router.patch("/master/customers/{customer_id}")
+async def update_customer(
+    customer_id: str,
+    payload: UpdatePartyPayload,
+    ctx: AuthContext = Depends(require_permission("customers.write")),
+) -> dict:
+    patch = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in payload.model_dump().items() if v is not None and k != "lead_time_days"}
+    if not patch:
+        raise DomainError("EMPTY_UPDATE", "No customer fields provided.", status_code=400)
+    patch["updated_by"] = ctx.user_id
+    updated = await supabase_client.update(
+        "customers",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{customer_id}"},
+        patch,
+        access_token=ctx.access_token,
+    )
+    if not updated:
+        raise DomainError("NOT_FOUND", "Customer not found.", status_code=404)
+    await write_audit_log(ctx, action="CUSTOMER_UPDATED", entity_type="customers", entity_id=customer_id, after_state=patch)
+    return updated[0]
+
+
+@router.post("/master/customers/{customer_id}/archive")
+async def archive_customer(customer_id: str, ctx: AuthContext = Depends(require_permission("customers.write"))) -> dict:
+    updated = await supabase_client.update(
+        "customers",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{customer_id}"},
+        {"status": "archived", "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    if not updated:
+        raise DomainError("NOT_FOUND", "Customer not found.", status_code=404)
+    await write_audit_log(ctx, action="CUSTOMER_ARCHIVED", entity_type="customers", entity_id=customer_id)
+    return updated[0]
+
+
+@router.patch("/master/vendors/{vendor_id}")
+async def update_vendor(
+    vendor_id: str,
+    payload: UpdatePartyPayload,
+    ctx: AuthContext = Depends(require_permission("vendors.write")),
+) -> dict:
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None and k != "credit_limit"}
+    if not patch:
+        raise DomainError("EMPTY_UPDATE", "No vendor fields provided.", status_code=400)
+    patch["updated_by"] = ctx.user_id
+    updated = await supabase_client.update(
+        "vendors",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{vendor_id}"},
+        patch,
+        access_token=ctx.access_token,
+    )
+    if not updated:
+        raise DomainError("NOT_FOUND", "Vendor not found.", status_code=404)
+    await write_audit_log(ctx, action="VENDOR_UPDATED", entity_type="vendors", entity_id=vendor_id, after_state=patch)
+    return updated[0]
+
+
+@router.post("/master/vendors/{vendor_id}/archive")
+async def archive_vendor(vendor_id: str, ctx: AuthContext = Depends(require_permission("vendors.write"))) -> dict:
+    updated = await supabase_client.update(
+        "vendors",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{vendor_id}"},
+        {"status": "archived", "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    if not updated:
+        raise DomainError("NOT_FOUND", "Vendor not found.", status_code=404)
+    await write_audit_log(ctx, action="VENDOR_ARCHIVED", entity_type="vendors", entity_id=vendor_id)
+    return updated[0]
+
+
 @router.post("/master/products", status_code=201)
 async def create_product(
     payload: CreateProductPayload,

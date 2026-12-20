@@ -136,3 +136,69 @@ async def send_invitation_email(
         return EmailSendResult(sent=False, provider="resend", error=f"Resend {resp.status_code}: {err_msg}")
     except Exception as exc:
         return EmailSendResult(sent=False, provider="resend", error=f"Resend request failed: {exc}")
+
+
+async def send_operational_email(
+    *,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    workspace_name: str = "Gnanova Workspace",
+) -> EmailSendResult:
+    """Sends a post-approval operational email (e.g., payment reminder, follow-up, briefing) via Resend."""
+    settings = get_settings()
+    api_key = settings.effective_resend_key
+    if not api_key:
+        return EmailSendResult(sent=False, provider="none", error="RESEND_API_KEY is not configured.")
+
+    safe_workspace = html.escape(workspace_name)
+    safe_body = "<br/>".join(html.escape(line) for line in body_text.strip().splitlines())
+    html_body = (
+        f"<html><body style='font-family:sans-serif;color:#0F172A;padding:24px;'>"
+        f"<div style='max-width:560px;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;'>"
+        f"<div style='background:#0B162C;color:#FFFFFF;padding:14px 20px;font-weight:700;'>{safe_workspace}</div>"
+        f"<div style='padding:20px;font-size:14px;line-height:1.6;'>{safe_body}</div>"
+        f"</div></body></html>"
+    )
+    payload: dict[str, Any] = {
+        "from": settings.resend_from_email.strip() or "Gnanova Business OS <onboarding@resend.dev>",
+        "to": [to_email],
+        "subject": subject,
+        "html": html_body,
+        "text": body_text,
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(RESEND_EMAILS_URL, headers=headers, json=payload)
+        if 200 <= resp.status_code < 300:
+            data = resp.json() if resp.content else {}
+            return EmailSendResult(sent=True, provider="resend", message_id=data.get("id"))
+        return EmailSendResult(sent=False, provider="resend", error=f"Resend {resp.status_code}: {resp.text[:200]}")
+    except Exception as exc:
+        return EmailSendResult(sent=False, provider="resend", error=f"Resend request failed: {exc}")
+
+
+async def dispatch_webhook_event(
+    *,
+    webhook_url: str,
+    event_type: str,
+    payload: dict[str, Any],
+    correlation_id: str | None = None,
+) -> dict[str, Any]:
+    """Direct HTTP webhook dispatch replacing external n8n triggers."""
+    if not webhook_url.startswith(("https://", "http://")):
+        return {"delivered": False, "error": "Invalid webhook URL scheme."}
+    headers = {"Content-Type": "application/json"}
+    if correlation_id:
+        headers["X-Correlation-ID"] = correlation_id
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                webhook_url,
+                headers=headers,
+                json={"event_type": event_type, "payload": payload, "correlation_id": correlation_id},
+            )
+        return {"delivered": 200 <= resp.status_code < 300, "status_code": resp.status_code}
+    except Exception as exc:
+        return {"delivered": False, "error": str(exc)}

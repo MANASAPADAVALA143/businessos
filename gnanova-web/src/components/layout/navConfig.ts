@@ -15,6 +15,7 @@ import {
 export interface SubNavItem {
   label: string;
   to: string;
+  permission?: string;
 }
 
 export interface NavItem {
@@ -159,10 +160,9 @@ export const NAV_GROUPS: NavGroup[] = [
         matchPrefix: '/ai',
         permission: 'agents.read',
         subNav: [
-          { label: 'Overview', to: '/ai' },
-          { label: 'Sales Agent', to: '/ai/sales-agent' },
-          { label: 'HR Assistant', to: '/ai/hr-assistant' },
-          { label: 'Activity', to: '/ai/activity' },
+          { label: 'Assistants', to: '/ai' },
+          { label: 'Orchestrator', to: '/ai/orchestrator', permission: 'agents.manage' },
+          { label: 'Review Queue', to: '/ai/activity' },
           { label: 'Insights', to: '/ai/recommendations' },
         ],
       },

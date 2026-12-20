@@ -144,6 +144,11 @@ DECLARE
     v_agent_orch    UUID := '99999999-9999-4999-8999-999999999901';
     v_agent_hr      UUID := '99999999-9999-4999-8999-999999999902';
     v_agent_sales   UUID := '99999999-9999-4999-8999-999999999903';
+    v_agent_cfo     UUID := '99999999-9999-4999-8999-999999999904';
+    v_agent_proc    UUID := '99999999-9999-4999-8999-999999999905';
+    v_agent_inv     UUID := '99999999-9999-4999-8999-999999999906';
+    v_agent_coll    UUID := '99999999-9999-4999-8999-999999999907';
+    v_agent_doc     UUID := '99999999-9999-4999-8999-999999999908';
     v_src_web       UUID;
     v_src_ref       UUID;
     v_src_expo      UUID;
@@ -456,19 +461,26 @@ BEGIN
 
     -- AI Agents & Governance Policies (MVP capped at L2 — human approval required for writes)
     INSERT INTO public.ai_agents (id, tenant_id, agent_key, name, agent_domain, description) VALUES
-        (v_agent_orch,  v_tenant_id, 'business_orchestrator', 'Business Orchestrator', 'orchestrator', 'Routes requests to specialist agents with tenant RBAC.'),
+        (v_agent_orch,  v_tenant_id, 'business_orchestrator', 'Business Orchestrator', 'orchestrator', 'Cross-department planner: routes questions to specialist agents and ranks actions by urgency and money impact.'),
         (v_agent_hr,    v_tenant_id, 'hr_assistant',          'HR Assistant',          'hr',           'Attendance, leave, payroll variance, and cited policy Q&A.'),
-        (v_agent_sales, v_tenant_id, 'sales_agent',           'Sales Agent',           'sales',        'Pipeline, overdue follow-ups, quote drafts, customer intelligence.')
+        (v_agent_sales, v_tenant_id, 'sales_agent',           'Sales Agent',           'sales',        'Pipeline, overdue follow-ups, quote drafts, customer intelligence.'),
+        (v_agent_cfo,   v_tenant_id, 'cfo_agent',             'CFO Agent',             'finance',      'Cash position, payables/receivables pressure, expenses, and posted-journal profit summary.'),
+        (v_agent_proc,  v_tenant_id, 'procurement_agent',     'Procurement Agent',     'procurement',  'Open requisitions, purchase orders, vendor concentration, and supplier-invoice match exceptions.'),
+        (v_agent_inv,   v_tenant_id, 'inventory_agent',       'Inventory Agent',       'inventory',    'Available stock, low-stock replenishment, stock movements, slow-moving ageing, counts and adjustments.'),
+        (v_agent_coll,  v_tenant_id, 'collections_agent',     'Collections Agent',     'finance',      'Ageing-bucketed overdue receivables worklist and payment-reminder drafts for human review.'),
+        (v_agent_doc,   v_tenant_id, 'document_agent',        'Document Agent',        'documents',    'Document register, classification, versions, and missing-file exceptions. OCR text extraction is not enabled.')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.agent_policies (tenant_id, agent_id, policy_version, max_autonomy_level, kill_switch_enabled, allowed_tools, approval_required_tools) VALUES
-        (v_tenant_id, v_agent_orch,  1, 'L1', false, ARRAY['orchestrator.route_intent'], ARRAY[]::TEXT[]),
-        (v_tenant_id, v_agent_hr,    1, 'L2', false,
-            ARRAY['hr.get_attendance_exceptions', 'hr.validate_payroll_batch', 'hr.get_leave_policy_answer', 'finance.prepare_payroll_journal_draft'],
-            ARRAY['finance.prepare_payroll_journal_draft', 'workflow.request_approval']),
-        (v_tenant_id, v_agent_sales, 1, 'L2', false,
-            ARRAY['sales.find_overdue_followups', 'sales.get_customer_summary', 'sales.prepare_quotation_draft', 'inventory.check_available_stock'],
-            ARRAY['sales.prepare_quotation_draft', 'workflow.request_approval'])
+        (v_tenant_id, v_agent_orch,  1, 'L2', false, ARRAY[]::TEXT[], ARRAY[]::TEXT[]),
+        (v_tenant_id, v_agent_hr,    1, 'L2', false, ARRAY[]::TEXT[], ARRAY['finance.prepare_payroll_journal_draft']),
+        (v_tenant_id, v_agent_sales, 1, 'L2', false, ARRAY[]::TEXT[], ARRAY['sales.prepare_quotation_draft', 'sales.prepare_followup_draft']),
+        (v_tenant_id, v_agent_cfo,   1, 'L2', false, ARRAY[]::TEXT[], ARRAY['finance.prepare_management_pack_draft']),
+        (v_tenant_id, v_agent_proc,  1, 'L2', false, ARRAY[]::TEXT[], ARRAY['procurement.prepare_requisition_draft']),
+        (v_tenant_id, v_agent_inv,   1, 'L2', false, ARRAY[]::TEXT[], ARRAY['inventory.prepare_replenishment_draft']),
+        (v_tenant_id, v_agent_coll,  1, 'L2', false, ARRAY[]::TEXT[], ARRAY['collections.prepare_reminder_draft']),
+        (v_tenant_id, v_agent_doc,   1, 'L2', false, ARRAY[]::TEXT[], ARRAY['documents.prepare_exception_report_draft'])
+            ARRAY['documents.prepare_exception_report_draft'])
     ON CONFLICT (tenant_id, agent_id, policy_version) DO NOTHING;
 
 END;

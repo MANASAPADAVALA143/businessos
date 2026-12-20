@@ -1,0 +1,10 @@
+-- Reference: canonical Gnanova schema (do not run blindly — app now targets these columns)
+--
+-- purchase_requisitions (required on insert):
+--   tenant_id, branch_id, req_no, required_by (date), reason, created_by, status
+--
+-- requisition_lines:
+--   requisition_id, item_id, qty (>0), estimated_unit_cost
+--
+-- Optional helper: reload PostgREST after manual DDL
+-- NOTIFY pgrst, 'reload schema';

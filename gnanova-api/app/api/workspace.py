@@ -258,7 +258,7 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
             "outstanding": outstanding_by_customer.get(c["id"], 0),
             "totalPurchases": purchases_by_customer.get(c["id"], 0),
             "lastPurchase": last_purchase_by_customer.get(c["id"]) or _fmt_date(c.get("updated_at")),
-            "status": "On Hold" if c.get("status") == "on_hold" else "Active",
+            "status": "On Hold" if c.get("status") == "on_hold" else "Archived" if c.get("status") == "archived" else "Active",
             "overdueDays": overdue_days_by_customer.get(c["id"], 0),
         }
         for c in customers_raw

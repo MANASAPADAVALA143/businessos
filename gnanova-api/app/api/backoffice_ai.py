@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
@@ -11,6 +11,7 @@ from app.core.invariants import enforce_maker_checker, validate_balanced_journal
 from app.core.security import AuthContext, require_permission
 from app.core.supabase_client import supabase_client
 from app.services.approval_workflow import apply_source_decision, close_related_approval, open_approval
+from app.services.document_extractor import extract_document_fields, review_extraction_job
 
 router = APIRouter(tags=["Finance, HR, Approvals, Documents, AI & Admin"])
 
@@ -354,6 +355,93 @@ async def decide_approval(
     return updated[0]
 
 
+class DelegateApprovalPayload(BaseModel):
+    delegate_to_user_id: str
+    comment: str = Field(default="", max_length=300)
+
+
+class UpsertWorkflowPayload(BaseModel):
+    workflow_key: str = Field(min_length=2, max_length=80)
+    name: str = Field(min_length=2, max_length=120)
+    entity_type: str = Field(min_length=2, max_length=60)
+    requires_maker_checker: bool = True
+    threshold_amount: float = Field(default=0, ge=0)
+    approver_role: str = Field(default="approver", max_length=60)
+    escalation_hours: int = Field(default=24, ge=1, le=720)
+
+
+@router.get("/workflows")
+async def list_workflow_definitions(ctx: AuthContext = Depends(require_permission("workflows.read"))) -> dict:
+    rows = await supabase_client.select(
+        "workflow_definitions",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "name.asc"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.post("/workflows", status_code=201)
+async def create_workflow_definition(
+    payload: UpsertWorkflowPayload,
+    ctx: AuthContext = Depends(require_permission("workflows.act")),
+) -> dict:
+    rules = {
+        "threshold_amount": payload.threshold_amount,
+        "approver_role": payload.approver_role,
+        "escalation_hours": payload.escalation_hours,
+    }
+    row = await supabase_client.insert(
+        "workflow_definitions",
+        {
+            "tenant_id": ctx.tenant_id,
+            "workflow_key": payload.workflow_key.strip().lower().replace(" ", "_"),
+            "name": payload.name.strip(),
+            "entity_type": payload.entity_type.strip(),
+            "version_number": 1,
+            "requires_maker_checker": payload.requires_maker_checker,
+            "rules_config": rules,
+            "status": "active",
+            "created_by": ctx.user_id,
+            "updated_by": ctx.user_id,
+        },
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="WORKFLOW_DEFINITION_CREATED", entity_type="workflow_definitions", entity_id=row["id"], after_state=rules)
+    return row
+
+
+@router.post("/approvals/{approval_id}/delegate")
+async def delegate_approval(
+    approval_id: str,
+    payload: DelegateApprovalPayload,
+    ctx: AuthContext = Depends(require_permission("workflows.act")),
+) -> dict:
+    rows = await supabase_client.select(
+        "approval_requests",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{approval_id}", "select": "*"},
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", "Approval request not found.", status_code=404)
+    req = rows[0]
+    if req.get("decision") != "pending":
+        raise DomainError("INVALID_STATE", "Only pending approvals can be delegated.", status_code=409)
+    if payload.delegate_to_user_id == req.get("requester_user_id"):
+        raise DomainError("MAKER_CHECKER_BLOCKED", "Cannot delegate approval back to the original requester.", status_code=403)
+    updated = await supabase_client.update(
+        "approval_requests",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{approval_id}"},
+        {
+            "assigned_approver_id": payload.delegate_to_user_id,
+            "delegated_from_user_id": ctx.user_id,
+            "decision_comment": payload.comment or "Delegated for review",
+        },
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="APPROVAL_DELEGATED", entity_type="approval_requests", entity_id=approval_id, after_state={"delegate_to": payload.delegate_to_user_id})
+    return updated[0]
+
+
 # ---------------------------------------------------------------------------
 # Private Documents (Short-lived signed URLs ONLY)
 # ---------------------------------------------------------------------------
@@ -378,6 +466,66 @@ async def get_signed_url(
         payload.storage_key,
         payload.expires_in,
         access_token=ctx.access_token,
+    )
+
+
+class ExtractDocumentPayload(BaseModel):
+    inline_text: str | None = Field(default=None, max_length=20000)
+
+
+class ReviewExtractionPayload(BaseModel):
+    decision: Literal["approved", "rejected", "corrected"]
+    edits_json: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/documents/extraction-queue")
+async def list_extraction_queue(ctx: AuthContext = Depends(require_permission("documents.read"))) -> dict:
+    jobs = await supabase_client.select(
+        "document_extraction_jobs",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    docs = await supabase_client.select(
+        "documents",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,title,document_type,classification", "limit": "500"},
+        access_token=ctx.access_token,
+    )
+    dmap = {d["id"]: d for d in docs}
+    items = [
+        {
+            **j,
+            "document_title": (dmap.get(j.get("document_id") or "") or {}).get("title", ""),
+            "document_type": (dmap.get(j.get("document_id") or "") or {}).get("document_type", ""),
+        }
+        for j in jobs
+    ]
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/documents/{document_id}/extract", status_code=201)
+async def extract_document(
+    document_id: str,
+    payload: ExtractDocumentPayload | None = None,
+    ctx: AuthContext = Depends(require_permission("documents.write")),
+) -> dict:
+    return await extract_document_fields(
+        ctx=ctx,
+        document_id=document_id,
+        inline_text=payload.inline_text if payload else None,
+    )
+
+
+@router.post("/documents/extractions/{job_id}/review")
+async def review_document_extraction(
+    job_id: str,
+    payload: ReviewExtractionPayload,
+    ctx: AuthContext = Depends(require_permission("documents.write")),
+) -> dict:
+    return await review_extraction_job(
+        ctx=ctx,
+        job_id=job_id,
+        decision=payload.decision,
+        edits_json=payload.edits_json,
     )
 
 
