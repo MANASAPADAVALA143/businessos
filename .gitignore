@@ -27,3 +27,7 @@ agent-tools/
 
 # Local client walkthrough — keep off GitHub
 CLIENT_GUIDE.md
+
+backups/
+gnanova-web/test-results/
+gnanova-web/playwright-report/
