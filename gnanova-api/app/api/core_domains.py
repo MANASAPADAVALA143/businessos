@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+from typing import Literal
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from app.core.errors import DomainError
+from app.core.security import AuthContext, get_tenant_context, require_permission
+from app.core.supabase_client import supabase_client
+
+router = APIRouter(tags=["Core Operations"])
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+@router.get("/dashboard/summary")
+async def dashboard_summary(ctx: AuthContext = Depends(get_tenant_context)) -> dict:
+    """Tenant-scoped live KPI rollup directly from Supabase tables under RLS."""
+    t_filter = {"tenant_id": f"eq.{ctx.tenant_id}"}
+    leads = await supabase_client.select("leads", params={**t_filter, "select": "id,status,estimated_value"}, access_token=ctx.access_token)
+    invoices = await supabase_client.select("invoices", params={**t_filter, "select": "id,total_amount,paid_amount,status"}, access_token=ctx.access_token)
+    orders = await supabase_client.select("sales_orders", params={**t_filter, "select": "id,total_amount,status"}, access_token=ctx.access_token)
+    pos = await supabase_client.select("purchase_orders", params={**t_filter, "select": "id,total_amount,status"}, access_token=ctx.access_token)
+    approvals = await supabase_client.select("approval_requests", params={**t_filter, "decision": "eq.pending", "select": "id"}, access_token=ctx.access_token)
+    balances = await supabase_client.select("stock_balances", params={**t_filter, "select": "inventory_value"}, access_token=ctx.access_token)
+
+    total_invoiced = sum(float(i.get("total_amount", 0)) for i in invoices)
+    total_paid = sum(float(i.get("paid_amount", 0)) for i in invoices)
+    inventory_value = sum(float(b.get("inventory_value", 0)) for b in balances)
+
+    return {
+        "tenant_id": ctx.tenant_id,
+        "kpis": {
+            "invoiced_revenue": total_invoiced,
+            "collected_amount": total_paid,
+            "outstanding_ar": max(0.0, total_invoiced - total_paid),
+            "inventory_value": inventory_value,
+            "leads_count": len(leads),
+            "sales_orders_count": len(orders),
+            "purchase_orders_count": len(pos),
+            "pending_approvals_count": len(approvals),
+            "overdue_invoices_count": sum(1 for i in invoices if i.get("status") == "overdue"),
+        },
+        "source": "supabase_live",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Master Data
+# ---------------------------------------------------------------------------
+@router.get("/master/products")
+async def list_products(ctx: AuthContext = Depends(require_permission("products.read"))) -> dict:
+    rows = await supabase_client.select(
+        "products",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/master/customers")
+async def list_customers(ctx: AuthContext = Depends(require_permission("customers.read"))) -> dict:
+    rows = await supabase_client.select(
+        "customers",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/master/vendors")
+async def list_vendors(ctx: AuthContext = Depends(require_permission("vendors.read"))) -> dict:
+    rows = await supabase_client.select(
+        "vendors",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/master/warehouses")
+async def list_warehouses(ctx: AuthContext = Depends(require_permission("inventory.read"))) -> dict:
+    rows = await supabase_client.select(
+        "warehouses",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "code.asc"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# Sales & CRM
+# ---------------------------------------------------------------------------
+class CreateLeadPayload(BaseModel):
+    company_name: str = Field(min_length=2, max_length=160)
+    contact_name: str = Field(min_length=2, max_length=120)
+    email: str | None = None
+    phone: str | None = None
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    estimated_value: float = Field(default=0, ge=0)
+    notes: str | None = None
+
+
+class UpdateLeadStagePayload(BaseModel):
+    status: Literal["new", "contacted", "qualified", "disqualified", "converted"]
+
+
+@router.get("/sales/leads")
+async def list_leads(
+    status: str | None = Query(default=None),
+    ctx: AuthContext = Depends(require_permission("sales.read")),
+) -> dict:
+    params = {"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"}
+    if status:
+        params["status"] = f"eq.{status}"
+    rows = await supabase_client.select("leads", params=params, access_token=ctx.access_token)
+    return {"items": rows, "count": len(rows)}
+
+
+@router.post("/sales/leads", status_code=201)
+async def create_lead(
+    payload: CreateLeadPayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    created = await supabase_client.insert(
+        "leads",
+        {
+            "tenant_id": ctx.tenant_id,
+            "owner_user_id": ctx.user_id,
+            "created_by": ctx.user_id,
+            "updated_by": ctx.user_id,
+            **payload.model_dump(),
+        },
+        access_token=ctx.access_token,
+    )
+    return created
+
+
+@router.post("/sales/leads/{lead_id}/stage")
+async def update_lead_stage(
+    lead_id: str,
+    payload: UpdateLeadStagePayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    rows = await supabase_client.update(
+        "leads",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead_id}"},
+        {"status": payload.status, "updated_by": ctx.user_id},
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", f"Lead {lead_id} not found in active tenant.", status_code=404)
+    return rows[0]
+
+
+@router.get("/sales/quotations")
+async def list_quotations(ctx: AuthContext = Depends(require_permission("quotations.read"))) -> dict:
+    rows = await supabase_client.select(
+        "quotations",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/sales/orders")
+async def list_sales_orders(ctx: AuthContext = Depends(require_permission("sales_orders.read"))) -> dict:
+    rows = await supabase_client.select(
+        "sales_orders",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/sales/invoices")
+async def list_invoices(ctx: AuthContext = Depends(require_permission("invoices.read"))) -> dict:
+    rows = await supabase_client.select(
+        "invoices",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# Inventory (Weighted Average Ledger)
+# ---------------------------------------------------------------------------
+class PostStockMovementPayload(BaseModel):
+    warehouse_id: str
+    product_id: str
+    movement_type: Literal["adjustment_in", "adjustment_out", "goods_receipt", "sales_dispatch", "sales_return", "opening_balance"]
+    quantity_delta: float
+    unit_cost: float = Field(default=0, ge=0)
+    source_type: str = "manual_adjustment"
+    source_id: str
+    movement_line_key: str = "default"
+    notes: str | None = None
+
+
+@router.get("/inventory/balances")
+async def list_stock_balances(ctx: AuthContext = Depends(require_permission("inventory.read"))) -> dict:
+    rows = await supabase_client.select(
+        "stock_balances",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "limit": "200"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/inventory/movements")
+async def list_stock_movements(ctx: AuthContext = Depends(require_permission("inventory.read"))) -> dict:
+    rows = await supabase_client.select(
+        "stock_movements",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "occurred_at.desc", "limit": "200"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.post("/inventory/movements", status_code=201)
+async def post_stock_movement(
+    payload: PostStockMovementPayload,
+    ctx: AuthContext = Depends(require_permission("inventory.adjust")),
+) -> dict:
+    if payload.quantity_delta == 0:
+        raise DomainError("INVALID_QUANTITY", "quantity_delta cannot be zero.", status_code=400)
+    result = await supabase_client.rpc(
+        "post_stock_movement",
+        {
+            "p_tenant_id": ctx.tenant_id,
+            "p_warehouse_id": payload.warehouse_id,
+            "p_product_id": payload.product_id,
+            "p_movement_type": payload.movement_type,
+            "p_quantity_delta": payload.quantity_delta,
+            "p_unit_cost": payload.unit_cost,
+            "p_source_type": payload.source_type,
+            "p_source_id": payload.source_id,
+            "p_movement_line_key": payload.movement_line_key,
+            "p_actor_id": ctx.user_id,
+            "p_notes": payload.notes,
+        },
+        use_service_role=True,
+    )
+    return {"movement": result}
+
+
+# ---------------------------------------------------------------------------
+# Procurement
+# ---------------------------------------------------------------------------
+@router.get("/procurement/requisitions")
+async def list_requisitions(ctx: AuthContext = Depends(require_permission("procurement.read"))) -> dict:
+    rows = await supabase_client.select(
+        "purchase_requisitions",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/procurement/orders")
+async def list_purchase_orders(ctx: AuthContext = Depends(require_permission("procurement.read"))) -> dict:
+    rows = await supabase_client.select(
+        "purchase_orders",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+@router.get("/procurement/goods-receipts")
+async def list_goods_receipts(ctx: AuthContext = Depends(require_permission("inventory.read"))) -> dict:
+    rows = await supabase_client.select(
+        "goods_receipts",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "received_at.desc", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}

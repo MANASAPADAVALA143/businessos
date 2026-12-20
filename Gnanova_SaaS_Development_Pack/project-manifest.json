@@ -1,0 +1,29 @@
+{
+  "product": "Gnanova Agentic Business OS",
+  "pack_version": "1.0",
+  "principle": "Real transactions first; controlled agentic automation on top",
+  "initial_industry": "Trading & Distribution",
+  "implementation_mode": "Inspect existing repository and extend/reuse where instructed",
+  "database_schema_status": "Logical target model only; map to existing schema before migrations",
+  "n8n_policy": "Optional integration adapter; not core transaction authority",
+  "mvp_agent_autonomy": [
+    "L0",
+    "L1",
+    "L2"
+  ],
+  "documents": [
+    "00_README_START_HERE.md",
+    "01_PRODUCT_BRIEF_AND_PRD.md",
+    "02_SCOPE_AND_RELEASE_PLAN.md",
+    "03_APP_FLOW_AND_USER_JOURNEYS.md",
+    "04_LOGICAL_DATABASE_STRUCTURE.md",
+    "05_ARCHITECTURE_AND_TECHNICAL_DESIGN.md",
+    "06_API_AND_DOMAIN_CONTRACTS.md",
+    "07_SECURITY_AND_TENANCY.md",
+    "08_AI_AGENT_GOVERNANCE.md",
+    "09_INTEGRATIONS_AND_N8N_POLICY.md",
+    "10_TEST_STRATEGY_AND_ACCEPTANCE.md",
+    "11_DELIVERY_PLAN_AND_DEFINITION_OF_DONE.md",
+    "12_ANTIGRAVITY_MASTER_INSTRUCTIONS.md"
+  ]
+}

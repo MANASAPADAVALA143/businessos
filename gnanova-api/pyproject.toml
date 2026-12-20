@@ -1,0 +1,29 @@
+[project]
+name = "gnanova-api"
+version = "1.0.0"
+description = "GNANOVA Agentic Business OS — FastAPI Modular Monolith Backend"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.6",
+    "uvicorn[standard]>=0.32.1",
+    "pydantic>=2.10.3",
+    "pydantic-settings>=2.7.0",
+    "httpx>=0.28.1",
+    "python-dotenv>=1.0.1",
+    "langgraph>=1.0.0",
+    "langchain-core>=1.0.0",
+    "langchain-anthropic>=1.0.0",
+    "langchain-google-genai>=4.0.0",
+    "langchain-openai>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"

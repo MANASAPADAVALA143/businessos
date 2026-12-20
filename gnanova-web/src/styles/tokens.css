@@ -1,0 +1,125 @@
+:root,
+[data-theme='light'] {
+  /* Gnanova Enterprise SaaS Design Tokens — Executive Deep Navy + Teal + Champagne Gold */
+  --bg-canvas: #edf2f7;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f3f6fa;
+  --bg-surface-hover: #e7edf5;
+  --bg-sidebar: #0b162c;
+  --bg-sidebar-surface: #11213f;
+  --bg-sidebar-border: rgba(148, 163, 184, 0.16);
+  --bg-sidebar-text: #cbd5e1;
+  --bg-sidebar-muted: #7c93b4;
+  --bg-sidebar-active: rgba(20, 184, 166, 0.16);
+  --bg-sidebar-active-text: #5eead4;
+  --bg-input: #f8fafc;
+
+  --border-subtle: #d8e0ec;
+  --border-strong: #b9c5d8;
+
+  --text-primary: #0b162c;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  --brand-primary: #0f2942;
+  --brand-primary-hover: #153a5e;
+  --brand-accent: #0d7a85;
+  --brand-gold: #c89b3c;
+  --brand-teal: #0d9488;
+  --brand-soft: rgba(13, 122, 133, 0.12);
+  --brand-logo-bg: linear-gradient(135deg, #c89b3c 0%, #0d9488 100%);
+
+  /* High-contrast chart palette */
+  --chart-1: #0f2942;
+  --chart-2: #0d9488;
+  --chart-3: #c89b3c;
+  --chart-4: #2563eb;
+  --chart-5: #64748b;
+  --chart-grid: #dce3ee;
+  --chart-axis: #475569;
+  --chart-stroke: #ffffff;
+  --chart-tooltip-bg: #0b162c;
+  --chart-tooltip-border: #1e3a5f;
+
+  --status-success-bg: #e6f7f2;
+  --status-success-text: #0f766e;
+  --status-success-border: #99e2d0;
+  --status-warning-bg: #fdf6e3;
+  --status-warning-text: #9a6b16;
+  --status-warning-border: #edd38a;
+  --status-error-bg: #fef2f2;
+  --status-error-text: #b91c1c;
+  --status-error-border: #fecaca;
+  --status-info-bg: #e8f1fb;
+  --status-info-text: #154d8a;
+  --status-info-border: #b6d2f2;
+  --status-neutral-bg: #e8eef5;
+  --status-neutral-text: #334155;
+  --status-neutral-border: #cbd5e1;
+
+  --shadow-xs: 0 1px 2px rgba(11, 22, 44, 0.06);
+  --shadow-sm: 0 6px 18px -4px rgba(11, 22, 44, 0.10), 0 2px 6px rgba(11, 22, 44, 0.05);
+  --shadow-lg: 0 24px 48px -12px rgba(11, 22, 44, 0.22), 0 4px 12px rgba(11, 22, 44, 0.08);
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #070d18;
+  --bg-surface: #0e192d;
+  --bg-surface-subtle: #13223b;
+  --bg-surface-hover: #1a2d4c;
+  --bg-sidebar: #060b14;
+  --bg-sidebar-surface: #0e192d;
+  --bg-sidebar-border: rgba(148, 163, 184, 0.14);
+  --bg-sidebar-text: #cbd5e1;
+  --bg-sidebar-muted: #7c93b4;
+  --bg-sidebar-active: rgba(45, 212, 191, 0.16);
+  --bg-sidebar-active-text: #5eead4;
+  --bg-input: #0a1426;
+
+  --border-subtle: #1f3250;
+  --border-strong: #324c75;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8ea5c6;
+
+  --brand-primary: #0d9488;
+  --brand-primary-hover: #14b8a6;
+  --brand-accent: #2dd4bf;
+  --brand-gold: #e0b85a;
+  --brand-teal: #2dd4bf;
+  --brand-soft: rgba(45, 212, 191, 0.15);
+  --brand-logo-bg: linear-gradient(135deg, #e0b85a 0%, #14b8a6 100%);
+
+  /* Dark-mode accessible high-contrast chart palette */
+  --chart-1: #60a5fa;
+  --chart-2: #2dd4bf;
+  --chart-3: #d4af6a;
+  --chart-4: #a78bfa;
+  --chart-5: #94a3b8;
+  --chart-grid: #1e293b;
+  --chart-axis: #94a3b8;
+  --chart-stroke: #0f172a;
+  --chart-tooltip-bg: #141e33;
+  --chart-tooltip-border: #334155;
+
+  --status-success-bg: rgba(16, 185, 129, 0.13);
+  --status-success-text: #6ee7b7;
+  --status-success-border: rgba(16, 185, 129, 0.28);
+  --status-warning-bg: rgba(245, 158, 11, 0.13);
+  --status-warning-text: #fcd34d;
+  --status-warning-border: rgba(245, 158, 11, 0.28);
+  --status-error-bg: rgba(239, 68, 68, 0.13);
+  --status-error-text: #fca5a5;
+  --status-error-border: rgba(239, 68, 68, 0.28);
+  --status-info-bg: rgba(59, 130, 246, 0.13);
+  --status-info-text: #93c5fd;
+  --status-info-border: rgba(59, 130, 246, 0.28);
+  --status-neutral-bg: #1e293b;
+  --status-neutral-text: #cbd5e1;
+  --status-neutral-border: #334155;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 4px 12px -2px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+}
