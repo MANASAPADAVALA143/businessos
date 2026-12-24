@@ -13,16 +13,16 @@ Every user sees only the work their role allows. AI can help the team, but it ca
 
 | Area | What it does |
 |---|---|
-| Home | Company snapshot: sales, invoices, stock, approvals, and charts |
-| Sales | Leads, quotations, orders, invoices, and follow-ups |
-| Procurement | Purchase requests, purchase orders, and supplier bills |
-| Inventory | Products, warehouses, and stock movements |
-| Finance | Journals, receivables, payables, expenses, and reports |
-| People (HR) | Employees, leave, attendance, recruitment, and payroll review |
+| Home | Role-aware company snapshot: sales, invoices, stock, approvals, and charts |
+| Sales | Leads (edit, CSV import/export, dedupe), lead sources, opportunities API, quotations (configurable discount threshold, printable PDF preview), orders, invoices, and follow-ups |
+| Procurement | Purchase requests, purchase orders, GRNs, supplier invoices, and 3-way match checks |
+| Inventory & Ops | Products, warehouses, stock movements, transfers, adjustments, counts, pick lists (SKU × Qty), dispatch (`Ship To` address), deliveries (POD), and returns |
+| Finance | Balanced double-entry journals, AR/AP, expenses, cash & bank, receipts, and reports |
+| People (HR) | HR dashboard KPIs (+ new joiners, pending expenses, department cost chart), employees (CSV import/export, phone & manager edit), attendance exceptions, leave calendar & rejection reasons, recruitment with interview scheduling & feedback, payroll validation & idempotent finance handover |
 | Approvals | Maker-checker queue. The requester cannot approve their own request |
-| Documents | Private company files |
-| AI assistants | Sales and HR questions, with drafts kept for human review |
-| Settings | Company profile, users, roles, and audit logs |
+| Documents | Private company files and extraction review queue |
+| AI Assistants | Domain-scoped LangGraph agents (Orchestrator, Sales, Procurement, Inventory, CFO, Collections, HR, Documents) with parallel tool execution, streaming responses, and human review for L2 drafts |
+| Settings | Company profile, branches, users & roles, permissions matrix, integrations, and audit logs |
 
 Two companies cannot see each other’s data.
 
@@ -39,16 +39,16 @@ Two companies cannot see each other’s data.
 
 | Role | Typical access |
 |---|---|
-| Owner | Full company workspace |
-| Sales Manager | Sales, inventory, approvals, documents, AI |
-| Salesperson | Sales, documents, AI |
-| Procurement Manager | Purchasing, inventory, approvals, documents |
-| Warehouse Manager | Inventory and documents |
-| Finance Manager | Finance, purchasing, approvals, documents, AI |
-| HR Manager | People, approvals, documents, AI |
-| Employee | Own HR self-service and documents |
-| Approver | Approval queue and documents |
-| Auditor | Read-only view of business records |
+| Owner | Full company workspace, including Business Orchestrator & agent governance |
+| Sales Manager | Sales (approve quotes & convert to SO), documents, Sales AI Agent |
+| Salesperson | Sales (leads, quotes, customers read), documents, Sales AI Agent |
+| Procurement Manager | Procurement, vendors, inventory read/receive, workflows, documents, Procurement AI Agent |
+| Warehouse Manager | Inventory, pick lists, dispatch, deliveries, sales orders/customers read, documents, Inventory AI Agent |
+| Finance Manager | Finance (journals, AR/AP, expenses, bank), invoices, documents, CFO & Collections AI Agents |
+| HR Manager | People (employees, compensation, attendance, leave, recruitment, interviews, payroll), documents, HR AI Assistant |
+| Employee | Self-service HR views (employees, leave, attendance, expenses read) and documents |
+| Approver | Approval/review queue, documents, read-only Finance views (**no** domain AI chat agents) |
+| Auditor | Read-only view across business records and audit logs |
 
 If a role opens a page they are not allowed to use, the screen shows **This role cannot open this module**.
 
@@ -90,17 +90,34 @@ Health check: [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1
 
 **Live in the local demo**
 
-- Sign-in, roles, and company data
-- Sales, purchasing, stock, finance, HR, approvals, and documents
-- AI answers from company records, with human review for drafts
+- Sign-in, 10-role RBAC, tenant isolation (Supabase RLS), and audit logging
+- End-to-end Order-to-Cash (Lead → Customer → Quotation → Sales Order → Pick List → Dispatch → Invoice → Receipt) and Procure-to-Pay basics
+- HR operations including leave calendar/rejection reasons, interviews & feedback, and duplicate-safe payroll handover (`Idempotency-Key` + period guard)
+- Governed LangGraph AI agents with **Claude Haiku 5.5 (`claude-haiku-5-5`)** default, SSE streaming, parallel tool execution (`asyncio.gather`), L0–L2 autonomy, and human review queue
+- Importable **n8n** workflow definitions in [`n8n/workflows/`](./n8n/README.md) (HR attendance alert & Sales lead follow-up)
 
 **Still simulated or not public-ready**
 
-- Email, WhatsApp, bank feed, and document OCR
-- Public internet hosting
-- Automatic invite emails. Invites currently use a one-time copy link
+- Email, WhatsApp, bank feed, Oracle/Dynamics connectors, Excel (`.xlsx`) import, and live document OCR/malware scanning
+- Public internet hosting, distributed rate limiter, and automated backups/PITR drill
+- Automatic invite emails (invites currently use a one-time copy link)
 
 If a feature is simulated, say so in the client meeting.
+
+---
+
+## Verification
+
+Latest local checks:
+
+```powershell
+# Backend tests (gnanova-api)
+.\.venv\Scripts\python.exe -m pytest -q   # 63 passed
+
+# Frontend typecheck & production build (gnanova-web)
+npm run typecheck
+npm run build
+```
 
 ---
 
@@ -108,9 +125,10 @@ If a feature is simulated, say so in the client meeting.
 
 | Folder | Purpose |
 |---|---|
-| `gnanova-web` | React website the client uses |
-| `gnanova-api` | FastAPI backend |
-| `database` | Database schema, security rules, and seed SQL |
+| `gnanova-web` | React + Vite + TypeScript frontend |
+| `gnanova-api` | FastAPI + LangGraph backend |
+| `database` | Supabase schema, RLS security rules, and seed SQL |
+| `n8n` | Importable HR and Sales n8n workflow JSON files & setup guide |
 
 There are two local settings files because there are two apps:
 
@@ -133,5 +151,6 @@ Do not upload either `.env` file. GitHub only needs the `.env.example` templates
 
 ## More guides
 
+- [n8n/README.md](./n8n/README.md) — importing the HR and Sales n8n workflows
 - [SELF_TEST.md](./SELF_TEST.md) — module-by-module local checks
 - [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) — what is still needed before public launch
