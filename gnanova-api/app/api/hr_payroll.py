@@ -3,14 +3,15 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 
 from app.core.audit import emit_outbox_event, write_audit_log
 from app.core.errors import DomainError
+from app.core.idempotency import check_idempotency, store_idempotency
 from app.core.security import AuthContext, require_permission
 from app.core.supabase_client import supabase_client
-from app.services.agent_tools import validate_payroll_rows
+from app.services.agent_tools import payroll_period_bounds, validate_payroll_rows
 from app.services.approval_workflow import close_related_approval
 from app.services.leave_ledger import apply_leave_decision
 
@@ -22,9 +23,11 @@ class CreateEmployeePayload(BaseModel):
     first_name: str = Field(min_length=1, max_length=80)
     last_name: str = Field(min_length=1, max_length=80)
     work_email: str | None = None
+    work_phone: str | None = None
     designation: str = Field(min_length=2, max_length=100)
     department_id: str | None = None
     branch_id: str | None = None
+    manager_id: str | None = None
     joining_date: date
     employment_type: Literal["full_time", "part_time", "contract", "intern"] = "full_time"
 
@@ -160,28 +163,22 @@ async def validate_payroll(
 async def import_payroll_register(
     payload: PayrollValidatePayload,
     ctx: AuthContext = Depends(require_permission("hr.payroll.manage")),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
     """Persist a payroll CSV/JSON batch, then run the same validation used by /payroll/validate."""
+    operation = f"hr.payroll.import:{payload.period_label.strip()}"
+    cached = await check_idempotency(ctx, operation, idempotency_key)
+    if cached is not None:
+        return cached
     result = await validate_payroll(payload, ctx)
-    period = payload.period_label.strip()
-    start = date.today().replace(day=1)
-    end = date.today()
-    if len(period) >= 7 and period[4] == "-":
-        try:
-            year = int(period[:4])
-            month = int(period[5:7])
-            start = date(year, month, 1)
-            end = date(year + (1 if month == 12 else 0), 1 if month == 12 else month + 1, 1)
-            end = date.fromordinal(end.toordinal() - 1)
-        except ValueError:
-            pass
+    period_start, period_end = payroll_period_bounds(payload.period_label)
     batch = await supabase_client.insert(
         "payroll_import_batches",
         {
             "tenant_id": ctx.tenant_id,
             "period_label": payload.period_label,
-            "period_start": start.isoformat(),
-            "period_end": end.isoformat(),
+            "period_start": period_start,
+            "period_end": period_end,
             "total_gross": str(result.get("summary", {}).get("total_gross") or result.get("total_gross") or 0),
             "total_deductions": str(result.get("summary", {}).get("total_deductions") or result.get("total_deductions") or 0),
             "total_net": str(result.get("summary", {}).get("total_net") or result.get("total_net") or 0),
@@ -208,4 +205,14 @@ async def import_payroll_register(
             access_token=ctx.access_token,
         )
     await write_audit_log(ctx, action="PAYROLL_IMPORTED", entity_type="payroll_import_batches", entity_id=batch["id"], after_state={"period_label": payload.period_label, "row_count": len(payload.rows)})
-    return {"batch_id": batch["id"], **result}
+    response = {"batch_id": batch["id"], **result}
+    await store_idempotency(
+        ctx,
+        operation,
+        idempotency_key,
+        payload.model_dump(mode="json"),
+        response,
+        resource_type="payroll_import_batches",
+        resource_id=batch["id"],
+    )
+    return response

@@ -33,6 +33,8 @@ interface AuthContextValue {
   membershipsLoading: boolean;
   membershipsError: string | null;
   permissions: string[];
+  roleCodes: string[];
+  roleNames: string[];
   permissionsReady: boolean;
   isOwner: boolean;
   hasPermission: (key: string) => boolean;
@@ -63,6 +65,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [roleCodes, setRoleCodes] = useState<string[]>([]);
+  const [roleNames, setRoleNames] = useState<string[]>([]);
   const [permissionsReady, setPermissionsReady] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
   const activeUserIdRef = useRef<string | null>(null);
@@ -162,21 +166,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!userId || !activeTenantId) {
       setPermissions([]);
+      setRoleCodes([]);
+      setRoleNames([]);
       setIsOwner(false);
       setPermissionsReady(false);
       return;
     }
     let cancelled = false;
     setPermissionsReady(false);
-    apiRequest<{ permissions: string[]; is_owner: boolean }>('/api/v1/auth/context', { tenantId: activeTenantId })
+    apiRequest<{ permissions: string[]; is_owner: boolean; role_codes?: string[]; role_names?: string[] }>(
+      '/api/v1/auth/context',
+      { tenantId: activeTenantId },
+    )
       .then((ctx) => {
         if (cancelled) return;
         setPermissions(ctx.permissions ?? []);
+        setRoleCodes(ctx.role_codes ?? []);
+        setRoleNames(ctx.role_names ?? []);
         setIsOwner(Boolean(ctx.is_owner));
       })
       .catch(() => {
         if (cancelled) return;
         setPermissions([]);
+        setRoleCodes([]);
+        setRoleNames([]);
         setIsOwner(false);
       })
       .finally(() => {
@@ -222,6 +235,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setMemberships([]);
     setActiveTenantIdState(null);
     setPermissions([]);
+    setRoleCodes([]);
+    setRoleNames([]);
     setPermissionsReady(false);
     setIsOwner(false);
     try {
@@ -249,6 +264,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         membershipsLoading,
         membershipsError,
         permissions,
+        roleCodes,
+        roleNames,
         permissionsReady,
         isOwner: owner,
         hasPermission,

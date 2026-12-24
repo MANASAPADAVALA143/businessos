@@ -1,0 +1,110 @@
+{
+  "name": "Gnanova HR — Attendance & Leave Alert Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "hr-schedule-trigger",
+      "name": "Weekday 10:00 AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.GNANOVA_API_URL}}/api/v1/hr/attendance/summary",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GNANOVA_API_TOKEN}}"
+            },
+            {
+              "name": "X-Tenant-ID",
+              "value": "={{$env.GNANOVA_TENANT_ID}}"
+            }
+          ]
+        }
+      },
+      "id": "hr-attendance-summary",
+      "name": "Fetch Attendance Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.missing_attendance_today.length}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "hr-check-missing",
+      "name": "Any Missing Attendance?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GNANOVA_API_URL}}/api/v1/agents/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GNANOVA_API_TOKEN}}"
+            },
+            {
+              "name": "X-Tenant-ID",
+              "value": "={{$env.GNANOVA_TENANT_ID}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ agent_domain: 'hr', prompt: 'Summarize missing attendance today (' + $json.missing_attendance_today.length + ' employees) and repeated late flags for HR review.' }) }}"
+      },
+      "id": "hr-agent-digest",
+      "name": "Draft HR Exception Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 220]
+    }
+  ],
+  "connections": {
+    "Weekday 10:00 AM Trigger": {
+      "main": [[{ "node": "Fetch Attendance Summary", "type": "main", "index": 0 }]]
+    },
+    "Fetch Attendance Summary": {
+      "main": [[{ "node": "Any Missing Attendance?", "type": "main", "index": 0 }]]
+    },
+    "Any Missing Attendance?": {
+      "main": [[{ "node": "Draft HR Exception Digest", "type": "main", "index": 0 }], []]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

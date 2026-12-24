@@ -84,9 +84,16 @@ def _is_agent_domain_allowed(ctx: AuthContext, domain: str) -> bool:
     if domain == "sales":
         return ctx.has_permission("sales.read")
     if domain == "finance":
-        return ctx.has_permission("finance.read") or ctx.has_permission("finance.journals.read")
+        # Chat access is for roles that own finance work, not review-only roles
+        # (e.g. Approver holds finance.*.read + journals.post but must use the review queue).
+        return (
+            ctx.has_permission("finance.journals.write")
+            or ctx.has_permission("finance.ar.write")
+            or ctx.has_permission("finance.ap.write")
+            or ctx.has_permission("finance.expenses.write")
+        )
     if domain == "collections":
-        return ctx.has_permission("finance.ar.read")
+        return ctx.has_permission("finance.ar.write")
     if domain == "procurement":
         return ctx.has_permission("procurement.manage") or ctx.has_permission("procurement.request")
     if domain == "inventory":

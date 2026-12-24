@@ -124,6 +124,23 @@ async def create_lead(
     payload: CreateLeadPayload,
     ctx: AuthContext = Depends(require_permission("sales.write")),
 ) -> dict:
+    existing_leads = await supabase_client.select(
+        "leads",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,company_name,email", "limit": "500"},
+        access_token=ctx.access_token,
+    )
+    target_company = payload.company_name.strip().lower()
+    target_email = (payload.email or "").strip().lower()
+    for row in existing_leads:
+        row_company = str(row.get("company_name") or "").strip().lower()
+        row_email = str(row.get("email") or "").strip().lower()
+        if row_company == target_company or (target_email and row_email == target_email):
+            raise DomainError(
+                "DUPLICATE_LEAD",
+                f"Duplicate lead blocked: '{row.get('company_name') or payload.company_name}' already exists (matches company name or email).",
+                status_code=409,
+            )
+
     created = await supabase_client.insert(
         "leads",
         {
@@ -152,6 +169,114 @@ async def update_lead_stage(
     )
     if not rows:
         raise DomainError("NOT_FOUND", f"Lead {lead_id} not found in active tenant.", status_code=404)
+    return rows[0]
+
+
+class UpdateLeadPayload(BaseModel):
+    company_name: str | None = None
+    contact_name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    priority: Literal["low", "medium", "high", "urgent"] | None = None
+    estimated_value: float | None = Field(default=None, ge=0)
+    owner_user_id: str | None = None
+    source_id: str | None = None
+    next_action_at: str | None = None
+    notes: str | None = None
+
+
+@router.patch("/sales/leads/{lead_id}")
+async def update_lead(
+    lead_id: str,
+    payload: UpdateLeadPayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not patch:
+        raise DomainError("EMPTY_UPDATE", "No fields provided to update.", status_code=400)
+    patch["updated_by"] = ctx.user_id
+    rows = await supabase_client.update(
+        "leads",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead_id}"},
+        patch,
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", f"Lead {lead_id} not found.", status_code=404)
+    await write_audit_log(ctx, action="LEAD_UPDATED", entity_type="leads", entity_id=lead_id, after_state=patch)
+    return rows[0]
+
+
+@router.get("/sales/lead-sources")
+async def list_lead_sources(ctx: AuthContext = Depends(require_permission("sales.read"))) -> dict:
+    rows = await supabase_client.select(
+        "lead_sources",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "name.asc"},
+        access_token=ctx.access_token,
+    )
+    return {"items": rows, "count": len(rows)}
+
+
+class CreateOpportunityPayload(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    customer_id: str | None = None
+    lead_id: str | None = None
+    source_id: str | None = None
+    stage: Literal["new", "qualified", "proposal", "negotiation", "won", "lost"] = "new"
+    amount: float = Field(default=0, ge=0)
+    probability_pct: float = Field(default=10, ge=0, le=100)
+    expected_close_date: str | None = None
+    lost_reason: str | None = None
+
+
+class UpdateOpportunityPayload(BaseModel):
+    title: str | None = None
+    stage: Literal["new", "qualified", "proposal", "negotiation", "won", "lost"] | None = None
+    amount: float | None = Field(default=None, ge=0)
+    probability_pct: float | None = Field(default=None, ge=0, le=100)
+    expected_close_date: str | None = None
+    lost_reason: str | None = None
+
+
+@router.post("/sales/opportunities", status_code=201)
+async def create_opportunity(
+    payload: CreateOpportunityPayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    row = await supabase_client.insert(
+        "opportunities",
+        {
+            "tenant_id": ctx.tenant_id,
+            "owner_user_id": ctx.user_id,
+            "created_by": ctx.user_id,
+            "updated_by": ctx.user_id,
+            **payload.model_dump(exclude_none=True),
+        },
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(ctx, action="OPPORTUNITY_CREATED", entity_type="opportunities", entity_id=row["id"], after_state={"title": row.get("title"), "stage": row.get("stage")})
+    return row
+
+
+@router.patch("/sales/opportunities/{opp_id}")
+async def update_opportunity(
+    opp_id: str,
+    payload: UpdateOpportunityPayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+) -> dict:
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not patch:
+        raise DomainError("EMPTY_UPDATE", "No fields provided to update.", status_code=400)
+    patch["updated_by"] = ctx.user_id
+    rows = await supabase_client.update(
+        "opportunities",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{opp_id}"},
+        patch,
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", f"Opportunity {opp_id} not found.", status_code=404)
+    await write_audit_log(ctx, action="OPPORTUNITY_UPDATED", entity_type="opportunities", entity_id=opp_id, after_state=patch)
     return rows[0]
 
 
@@ -210,6 +335,55 @@ async def convert_lead_to_customer(
             },
             access_token=ctx.access_token,
         )
+
+    existing_addrs = await supabase_client.select(
+        "customer_addresses",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "customer_id": f"eq.{customer['id']}", "select": "id", "limit": "1"},
+        access_token=ctx.access_token,
+    )
+    if not existing_addrs:
+        raw_notes = str(lead.get("notes") or "").strip()
+        import re
+        m = re.search(r"\[ADDR:\s*([^|]*)\|\s*City:\s*([^|]*)\|\s*State:\s*([^|]*)\|\s*PIN:\s*([^\]]*)\]", raw_notes)
+        if m:
+            line1 = m.group(1).strip()
+            city_val = m.group(2).strip() or "Unknown"
+            state_val = m.group(3).strip() or None
+            pin_val = m.group(4).strip() or None
+            if line1 or city_val != "Unknown":
+                await supabase_client.insert(
+                    "customer_addresses",
+                    {
+                        "tenant_id": ctx.tenant_id,
+                        "customer_id": customer["id"],
+                        "address_type": "shipping",
+                        "label": "Primary Shipping",
+                        "line1": line1 or city_val,
+                        "city": city_val,
+                        "state_region": state_val,
+                        "postal_code": pin_val,
+                        "is_default": True,
+                        "created_by": ctx.user_id,
+                    },
+                    access_token=ctx.access_token,
+                )
+        else:
+            city_guess = raw_notes.split("·")[0].strip() if "·" in raw_notes else ""
+            if city_guess and len(city_guess) <= 60:
+                await supabase_client.insert(
+                    "customer_addresses",
+                    {
+                        "tenant_id": ctx.tenant_id,
+                        "customer_id": customer["id"],
+                        "address_type": "shipping",
+                        "label": "Primary Shipping",
+                        "line1": city_guess,
+                        "city": city_guess,
+                        "is_default": True,
+                        "created_by": ctx.user_id,
+                    },
+                    access_token=ctx.access_token,
+                )
     updated_lead = await supabase_client.update(
         "leads",
         {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{lead_id}"},
@@ -234,7 +408,7 @@ async def list_quotations(ctx: AuthContext = Depends(require_permission("quotati
 async def list_sales_orders(ctx: AuthContext = Depends(require_permission("sales_orders.read"))) -> dict:
     rows = await supabase_client.select(
         "sales_orders",
-        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*", "order": "created_at.desc", "limit": "100"},
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*,sales_order_items(*,products(sku,name)),customers(name,phone,email,customer_addresses(address_type,line1,city,state_region,postal_code))", "order": "created_at.desc", "limit": "100"},
         access_token=ctx.access_token,
     )
     return {"items": rows, "count": len(rows)}

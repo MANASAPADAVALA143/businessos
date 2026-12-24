@@ -338,20 +338,25 @@ export function LoginOnboardingPage() {
                         {demoLoadingEmail === demoEmail ? 'Signing in as Owner...' : 'Owner Demo Login'}
                       </Button>
                       <p className="mt-3 text-center text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                        Test by role
+                        Test by role (8 Blueprint Personas)
                       </p>
                       <div className="mt-2 grid grid-cols-2 gap-2">
-                        {DEMO_ROLE_ACCOUNTS.map((role) => (
+                        {DEMO_ROLE_ACCOUNTS.map((role, idx) => (
                           <Button
                             key={role.code}
                             type="button"
                             variant="secondary"
-                            title={role.email}
+                            title={`${role.scope} (${role.email})`}
                             onClick={() => void handleDemoLogin(role.email, role.label)}
                             disabled={submitting || demoBusy}
-                            className="h-[36px] border border-white/10 bg-white/[0.04] px-2 text-[12px] font-medium text-slate-200 hover:bg-white/[0.08]"
+                            className={`h-auto flex-col items-start gap-0.5 border border-white/10 bg-white/[0.04] px-3 py-2 text-left hover:bg-white/[0.08] ${
+                              idx === DEMO_ROLE_ACCOUNTS.length - 1 ? 'col-span-2 items-center text-center' : ''
+                            }`}
                           >
-                            {demoLoadingEmail === role.email ? 'Signing in...' : role.label}
+                            <span className="text-[12px] font-semibold text-slate-100">
+                              {demoLoadingEmail === role.email ? 'Signing in...' : role.label}
+                            </span>
+                            <span className="text-[10px] font-normal text-slate-400">{role.scope}</span>
                           </Button>
                         ))}
                       </div>

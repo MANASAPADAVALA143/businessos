@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { FileSpreadsheet, Lock, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react';
@@ -49,7 +49,13 @@ interface PayrollValidationReport {
 }
 
 export function HRDashboardPage() {
+  const { activeTenantId } = useAuth();
   const { data, isLoading, isError, error, refetch } = useBusinessData();
+  const expensesQ = useQuery({
+    queryKey: ['hr-expenses-live', activeTenantId],
+    enabled: Boolean(activeTenantId),
+    queryFn: () => apiRequest<{ items: Array<{ status?: string }> }>('/api/v1/hr/expenses', { tenantId: activeTenantId ?? undefined }),
+  });
   const navigate = useNavigate();
   const liveFallback = liveQueryFallback({ isLoading, isError, data, error, refetch });
   if (liveFallback) return liveFallback;
@@ -60,6 +66,9 @@ export function HRDashboardPage() {
   const present = data.employees.filter((e) => e.todayStatus === 'Present' || e.todayStatus === 'Late').length;
   const onLeave = data.employees.filter((e) => e.todayStatus === 'Leave').length;
   const pendingLv = data.leaveRequests.filter((l) => l.status === 'PENDING').length;
+  const pendingExpenses = (expensesQ.data?.items ?? []).filter((ex) => String(ex.status ?? '').toLowerCase() === 'submitted' || String(ex.status ?? '').toLowerCase() === 'pending').length;
+  const cutoff30 = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
+  const newJoiners = data.employees.filter((e) => (e.joiningDate ?? '') >= cutoff30).length;
   const payrollCost = data.employees.filter((e) => e.status !== 'Inactive').reduce((s, e) => s + e.monthlyCtc, 0);
   const attendancePct = data.employees.length > 0 ? Math.round((present / data.employees.length) * 100) : 0;
 
@@ -70,6 +79,15 @@ export function HRDashboardPage() {
     }, {}),
   ).map(([department, count]) => ({ department, count }));
 
+  const deptCosts = Object.entries(
+    data.employees
+      .filter((e) => e.status !== 'Inactive')
+      .reduce<Record<string, number>>((acc, e) => {
+        acc[e.department] = (acc[e.department] || 0) + e.monthlyCtc;
+        return acc;
+      }, {}),
+  ).map(([department, cost]) => ({ department, cost }));
+
   return (
     <div>
       <PageHeader
@@ -77,15 +95,17 @@ export function HRDashboardPage() {
         description={`Workforce health, attendance, leaves, and payroll validation across ${data.employees.length} employees.`}
         actions={<Button onClick={() => navigate('/ai/hr-assistant')}><Sparkles className="h-3.5 w-3.5" /> Ask HR Assistant</Button>}
       />
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-8">
         <KpiCard label="Total Employees" value={formatNumber(data.employees.length)} sublabel={`${activeCount} active / ${inactiveCount} inactive`} to="/people/employees" />
+        <KpiCard label="New Joiners (30d)" value={formatNumber(newJoiners)} sublabel="Recent onboarding" to="/people/employees" />
         <KpiCard label="Present Today" value={formatNumber(present)} sublabel={`${attendancePct}% attendance`} to="/people/attendance" />
         <KpiCard label="On Leave Today" value={formatNumber(onLeave)} sublabel="Approved absences" to="/people/leave" />
         <KpiCard label="Pending Leaves" value={formatNumber(pendingLv)} sublabel="Awaiting review" trend={pendingLv > 0 ? 'Action' : 'Clear'} trendPositive={pendingLv === 0} to="/people/leave" />
+        <KpiCard label="Pending Expenses" value={formatNumber(pendingExpenses)} sublabel="Claims awaiting review" trend={pendingExpenses > 0 ? 'Action' : 'Clear'} trendPositive={pendingExpenses === 0} to="/people/expenses" />
         <KpiCard label="Open Positions" value={formatNumber(data.jobs.length)} sublabel={`${deptCounts.length} departments`} to="/people/recruitment" />
         <KpiCard label="Monthly Payroll" value={payrollCost > 0 ? formatINR(payrollCost) : 'Restricted'} sublabel="Draft only (no payout)" to="/people/payroll" />
       </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader><CardTitle>Department Distribution</CardTitle></CardHeader>
           <CardContent className="h-64">
@@ -105,6 +125,27 @@ export function HRDashboardPage() {
             )}
           </CardContent>
         </Card>
+        <Card>
+          <CardHeader><CardTitle>Department-wise Employee Cost (Monthly)</CardTitle></CardHeader>
+          <CardContent className="h-64">
+            {deptCosts.some((d) => d.cost > 0) ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={deptCosts}>
+                  <XAxis dataKey="department" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                  <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} tickFormatter={(v) => `₹${Math.round(Number(v) / 1000)}K`} />
+                  <Tooltip formatter={(val: unknown) => formatINR(Number(val ?? 0))} />
+                  <Bar dataKey="cost" fill="var(--chart-2, #10b981)" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full items-center justify-center text-[12.5px] text-ink-muted">
+                Compensation data restricted or not configured for departments.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader><CardTitle>Recent Leave Requests</CardTitle></CardHeader>
           <CardContent className="space-y-2.5">
@@ -435,13 +476,25 @@ export function LeavesPage() {
   const { data: meta } = useWorkspaceMeta();
   const { decideLeave } = useBusinessMutations();
   const [open, setOpen] = useState(false);
+  const [leaveView, setLeaveView] = useState<'list' | 'calendar'>('list');
   const [saving, setSaving] = useState(false);
+  const [rejectId, setRejectId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({ employee_id: '', leave_type_id: '', start_date: today, end_date: today, reason: '' });
 
   const liveFallback = liveQueryFallback({ isLoading, isError, data, error, refetch });
   if (liveFallback) return liveFallback;
   if (!data) return <LoadingSkeleton />;
+  const deptLeaveCounts = Object.entries(
+    data.leaveRequests.reduce<Record<string, { pending: number; approved: number }>>((acc, lv) => {
+      const dept = lv.department || 'Unassigned';
+      acc[dept] = acc[dept] ?? { pending: 0, approved: 0 };
+      if (lv.status === 'PENDING') acc[dept].pending += 1;
+      if (lv.status === 'APPROVED') acc[dept].approved += 1;
+      return acc;
+    }, {}),
+  );
   const selectedBalance = (meta?.leaveBalances ?? []).find(
     (row) => row.employee_id === form.employee_id && row.leave_type_id === form.leave_type_id,
   );
@@ -472,9 +525,49 @@ export function LeavesPage() {
     <div>
       <PageHeader
         title="Leave Management"
-        description="Submit and review employee leave requests."
-        actions={<Button disabled={data.employees.length === 0} onClick={() => setOpen(true)}><Plus className="h-3.5 w-3.5" /> Submit Leave</Button>}
+        description="Submit and review employee leave requests with department summary, calendar view, and rejection reasons."
+        actions={
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setLeaveView(leaveView === 'list' ? 'calendar' : 'list')}>
+              {leaveView === 'list' ? 'Calendar View' : 'Table View'}
+            </Button>
+            <Button disabled={data.employees.length === 0} onClick={() => setOpen(true)}><Plus className="h-3.5 w-3.5" /> Submit Leave</Button>
+          </div>
+        }
       />
+      {deptLeaveCounts.length > 0 && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          {deptLeaveCounts.map(([dept, counts]) => (
+            <div key={dept} className="rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-[11.5px]">
+              <span className="font-semibold text-ink-primary">{dept}</span>
+              <span className="ml-2 text-amber-600">{counts.pending} pending</span>
+              <span className="ml-2 text-emerald-600">{counts.approved} approved</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {leaveView === 'calendar' && (
+        <Card className="mb-4">
+          <CardHeader><CardTitle className="text-[13.5px]">Leave Calendar (Timeline)</CardTitle></CardHeader>
+          <CardContent className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3 text-[12px]">
+            {data.leaveRequests
+              .filter((lv) => lv.status !== 'REJECTED')
+              .sort((a, b) => a.from.localeCompare(b.from))
+              .map((lv) => (
+                <div key={`cal-${lv.id}`} className="flex items-center justify-between rounded-md border border-border-subtle bg-surface-subtle px-3 py-2">
+                  <div>
+                    <div className="font-medium text-ink-primary">{lv.employee}</div>
+                    <div className="font-mono-num text-[11px] text-ink-muted">{lv.from} → {lv.to} ({lv.days}d · {lv.type})</div>
+                  </div>
+                  <StatusBadge status={lv.status} />
+                </div>
+              ))}
+            {data.leaveRequests.filter((lv) => lv.status !== 'REJECTED').length === 0 && (
+              <div className="col-span-full py-6 text-center text-ink-muted">No scheduled or pending leaves.</div>
+            )}
+          </CardContent>
+        </Card>
+      )}
       <TableContainer>
         <Table>
           <TableHeader><tr><TableHead>ID</TableHead><TableHead>Employee</TableHead><TableHead>Type</TableHead><TableHead>Dates</TableHead><TableHead>Days</TableHead><TableHead>Balance</TableHead><TableHead>Reason</TableHead><TableHead>Status</TableHead><TableHead>Action</TableHead></tr></TableHeader>
@@ -493,7 +586,7 @@ export function LeavesPage() {
                   {lv.status === 'PENDING' ? (
                     <div className="flex gap-1">
                       <Button size="sm" onClick={() => decideLeave.mutate({ id: lv.id, decision: 'APPROVED' })}>Approve</Button>
-                      <Button variant="secondary" size="sm" onClick={() => decideLeave.mutate({ id: lv.id, decision: 'REJECTED' })}>Reject</Button>
+                      <Button variant="secondary" size="sm" onClick={() => { setRejectId(lv.id); setRejectReason(''); }}>Reject</Button>
                     </div>
                   ) : '—'}
                 </TableCell>
@@ -548,6 +641,28 @@ export function LeavesPage() {
           <div className="flex justify-end gap-2 border-t border-border-subtle pt-3">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Submitting...' : 'Submit Leave'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog open={Boolean(rejectId)} onClose={() => setRejectId(null)} title="Reject Leave Request">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!rejectId || !rejectReason.trim()) return;
+            decideLeave.mutate({ id: rejectId, decision: 'REJECTED', rejectionReason: rejectReason.trim() });
+            setRejectId(null);
+            setRejectReason('');
+          }}
+          className="space-y-3 text-[12.5px]"
+        >
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Rejection Reason *</label>
+            <Textarea required rows={3} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Explain why this leave request is being rejected..." />
+          </div>
+          <div className="flex justify-end gap-2 border-t border-border-subtle pt-3">
+            <Button type="button" variant="secondary" onClick={() => setRejectId(null)}>Cancel</Button>
+            <Button type="submit" disabled={!rejectReason.trim() || decideLeave.isPending}>Confirm Reject</Button>
           </div>
         </form>
       </Dialog>
@@ -615,10 +730,12 @@ export function PayrollIntelligencePage() {
 
     setRunning(true);
     try {
+      const period = periodLabel.trim() || '2026-12';
       const res = await apiRequest<PayrollValidationReport>('/api/v1/hr/payroll/import', {
         method: 'POST',
         tenantId: activeTenantId,
-        body: JSON.stringify({ period_label: periodLabel.trim() || '2026-12', rows }),
+        headers: { 'Idempotency-Key': `payroll-import-${period}-${rows.length}-${JSON.stringify(rows).length}` },
+        body: JSON.stringify({ period_label: period, rows }),
       });
       setReport(res);
       setLastRows(rows);
@@ -697,10 +814,12 @@ export function PayrollIntelligencePage() {
                   if (!activeTenantId) return;
                   setHandingOff(true);
                   try {
+                    const handoverPeriod = periodLabel.trim() || '2026-12';
                     const out = await apiRequest<{ journal_draft: { journal_number: string } }>('/api/v1/hr/payroll/handover', {
                       method: 'POST',
                       tenantId: activeTenantId,
-                      body: JSON.stringify({ period_label: periodLabel.trim() || '2026-12', rows: lastRows }),
+                      headers: { 'Idempotency-Key': `payroll-handover-${handoverPeriod}` },
+                      body: JSON.stringify({ period_label: handoverPeriod, rows: lastRows }),
                     });
                     pushToast('Sent to Finance', `Draft journal ${out.journal_draft.journal_number} created (no payout executed).`, 'success');
                   } catch (err) {

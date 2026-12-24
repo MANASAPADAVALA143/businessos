@@ -10,8 +10,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [query, setQuery] = useState('');
   const navigate = useNavigate();
   const { data } = useBusinessData();
-  const { hasPermission } = useAuth();
-  const navGroups = filterNavGroups(NAV_GROUPS, hasPermission);
+  const { hasPermission, roleCodes, isOwner } = useAuth();
+  const navGroups = filterNavGroups(NAV_GROUPS, hasPermission, roleCodes, isOwner);
 
   useEffect(() => {
     if (open) setQuery('');
@@ -41,6 +41,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         }
         item.subNav?.forEach((sub) => {
           if (sub.to === item.to) return;
+          if (sub.permission && !hasPermission(sub.permission)) return;
           if (!q || sub.label.toLowerCase().includes(q) || item.label.toLowerCase().includes(q)) {
             out.push({
               key: `${item.label}-${sub.to}-${sub.label}`,
@@ -53,18 +54,46 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       });
     });
     if (data && q.length >= 2) {
-      data.leads
-        .filter((l) => l.company.toLowerCase().includes(q) || l.id.toLowerCase().includes(q))
-        .slice(0, 3)
-        .forEach((l) =>
-          out.push({ key: l.id, title: `${l.id} · ${l.company}`, subtitle: `Lead · ${l.status} · ${formatINR(l.value)}`, to: '/sales/leads' }),
-        );
-      data.products
-        .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))
-        .slice(0, 3)
-        .forEach((p) =>
-          out.push({ key: p.sku, title: `${p.sku} · ${p.name}`, subtitle: `Product · Avail ${p.available}`, to: '/inventory/products' }),
-        );
+      if (hasPermission('sales.read')) {
+        data.leads
+          .filter((l) => l.company.toLowerCase().includes(q) || l.id.toLowerCase().includes(q))
+          .slice(0, 3)
+          .forEach((l) =>
+            out.push({ key: l.id, title: `${l.id} · ${l.company}`, subtitle: `Lead · ${l.status} · ${formatINR(l.value)}`, to: '/sales/leads' }),
+          );
+      }
+      if (hasPermission('customers.read')) {
+        data.customers
+          .filter((c) => c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q))
+          .slice(0, 2)
+          .forEach((c) =>
+            out.push({ key: c.id, title: c.name, subtitle: `Customer · ${c.classification}`, to: '/sales/customers' }),
+          );
+      }
+      if (hasPermission('inventory.read')) {
+        data.products
+          .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))
+          .slice(0, 3)
+          .forEach((p) =>
+            out.push({ key: p.sku, title: `${p.sku} · ${p.name}`, subtitle: `Product · Avail ${p.available}`, to: '/inventory/products' }),
+          );
+      }
+      if (hasPermission('procurement.read')) {
+        data.vendors
+          .filter((v) => v.name.toLowerCase().includes(q))
+          .slice(0, 2)
+          .forEach((v) =>
+            out.push({ key: v.id, title: v.name, subtitle: `Vendor · ${v.terms}`, to: '/procurement/vendors' }),
+          );
+      }
+      if (hasPermission('hr.employees.read')) {
+        data.employees
+          .filter((e) => e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q))
+          .slice(0, 2)
+          .forEach((e) =>
+            out.push({ key: e.id, title: `${e.id} · ${e.name}`, subtitle: `Employee · ${e.department}`, to: '/people/employees' }),
+          );
+      }
     }
     return out.slice(0, 12);
   }, [query, data, navGroups]);

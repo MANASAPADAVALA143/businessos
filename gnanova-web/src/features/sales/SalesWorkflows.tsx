@@ -160,8 +160,10 @@ export function QuotationsFullPage() {
     return { subtotal, discount, tax, total: subtotal - discount + tax, maxDisc };
   };
 
+  const [discountThresholdPct, setDiscountThresholdPct] = useState(10);
+  const [previewQuote, setPreviewQuote] = useState<RawQuotation | null>(null);
   const totals = computeTotals();
-  const needsApproval = totals.maxDisc > 10;
+  const needsApproval = totals.maxDisc > discountThresholdPct;
 
   const invalidateAll = () => {
     qc.invalidateQueries({ queryKey: ['sales-quotations-live', activeTenantId] });
@@ -202,12 +204,13 @@ export function QuotationsFullPage() {
       return apiRequest('/api/v1/sales/quotations', {
         method: 'POST',
         tenantId: activeTenantId ?? undefined,
+        headers: { 'Idempotency-Key': `qt-create-${effCustomer}-${quoteNo.trim().toUpperCase()}` },
         body: JSON.stringify({
           branch_id: effBranch,
           customer_id: effCustomer,
           quotation_number: quoteNo.trim().toUpperCase(),
           valid_until: validUntil || null,
-          discount_threshold_pct: 10,
+          discount_threshold_pct: discountThresholdPct,
           items,
           notes: notes.trim() || null,
         }),
@@ -217,7 +220,7 @@ export function QuotationsFullPage() {
       invalidateAll();
       pushToast(
         'Quotation created',
-        needsApproval ? 'Saved as Draft. Discount >10% will require Maker-Checker approval.' : 'Saved as Draft.',
+        needsApproval ? `Saved as Draft. Discount >${discountThresholdPct}% will require Maker-Checker approval.` : 'Saved as Draft.',
         'success',
       );
       setCreateOpen(false);
@@ -232,6 +235,7 @@ export function QuotationsFullPage() {
       apiRequest(`/api/v1/sales/quotations/${id}/${action}`, {
         method: 'POST',
         tenantId: activeTenantId ?? undefined,
+        headers: { 'Idempotency-Key': `qt-${action}-${id}` },
       }),
     onSuccess: (_data, vars) => {
       invalidateAll();
@@ -329,6 +333,9 @@ export function QuotationsFullPage() {
                   <TableCell><StatusBadge status={q.status.toUpperCase()} /></TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1.5">
+                      <Button size="sm" variant="ghost" onClick={() => setPreviewQuote(q)}>
+                        Preview
+                      </Button>
                       {(q.status === 'draft' || q.status === 'returned') && (
                         <Button
                           size="sm"
@@ -501,11 +508,24 @@ export function QuotationsFullPage() {
             ))}
           </div>
 
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-subtle px-3 py-2 text-[12px]">
+            <label className="font-medium text-ink-secondary">Approval Discount Threshold (%)</label>
+            <Input
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              className="h-7 w-20 text-right font-mono-num"
+              value={discountThresholdPct}
+              onChange={(e) => setDiscountThresholdPct(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
+            />
+          </div>
+
           {needsApproval && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[12px] text-amber-800 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                Max discount is <strong>{totals.maxDisc}%</strong> (&gt;10% threshold). Submitting this quotation will route it to Maker-Checker approval (a different authorized user must approve).
+                Max discount is <strong>{totals.maxDisc}%</strong> (&gt;{discountThresholdPct}% threshold). Submitting this quotation will route it to Maker-Checker approval (a different authorized user must approve).
               </span>
             </div>
           )}
@@ -530,6 +550,44 @@ export function QuotationsFullPage() {
             <Button type="submit" disabled={createMut.isPending}>{createMut.isPending ? 'Saving...' : 'Create Quotation'}</Button>
           </div>
         </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(previewQuote)}
+        onClose={() => setPreviewQuote(null)}
+        title={`Quotation Preview · ${previewQuote?.quotation_number ?? ''}`}
+      >
+        {previewQuote && (
+          <div className="space-y-4 text-[12.5px]">
+            <div className="rounded-lg border border-border-subtle bg-surface p-4 space-y-3">
+              <div className="flex items-start justify-between border-b border-border-subtle pb-3">
+                <div>
+                  <div className="text-[15px] font-bold text-ink-primary">{previewQuote.quotation_number}</div>
+                  <div className="text-[11.5px] text-ink-muted">Customer: {custMap.get(previewQuote.customer_id)?.name ?? previewQuote.customer_id.slice(0, 8)}</div>
+                </div>
+                <StatusBadge status={previewQuote.status.toUpperCase()} />
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-[12px]">
+                <div><span className="block text-[10.5px] text-ink-muted">Quote Date</span><span className="font-mono-num">{previewQuote.quote_date?.slice(0, 10) || '—'}</span></div>
+                <div><span className="block text-[10.5px] text-ink-muted">Valid Until</span><span className="font-mono-num">{previewQuote.valid_until?.slice(0, 10) || '—'}</span></div>
+                <div><span className="block text-[10.5px] text-ink-muted">Max Discount</span><span className="font-mono-num">{Number(previewQuote.discount_percent || 0)}%</span></div>
+              </div>
+              <div className="border-t border-border-subtle pt-2.5 space-y-1 text-[12px]">
+                <div className="flex justify-between font-semibold text-ink-primary text-[13.5px]">
+                  <span>Total Amount</span>
+                  <span className="font-mono-num">{formatINR(Number(previewQuote.total_amount || 0))}</span>
+                </div>
+                <div className="text-[11px] text-ink-muted">
+                  Terms &amp; Conditions: Prices valid until expiry date. Taxes applicable as per GST schedule. Standard payment terms apply.
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setPreviewQuote(null)}>Close</Button>
+              <Button onClick={() => window.print()}>Print / Save PDF</Button>
+            </div>
+          </div>
+        )}
       </Dialog>
     </div>
   );
@@ -779,6 +837,7 @@ export function FollowUpsFullPage() {
       return apiRequest('/api/v1/sales/follow-ups', {
         method: 'POST',
         tenantId: activeTenantId ?? undefined,
+        headers: { 'Idempotency-Key': `follow-up-${targetId}-${title.trim()}-${dueAt}` },
         body: JSON.stringify({
           entity_type: entityType,
           entity_id: targetId,

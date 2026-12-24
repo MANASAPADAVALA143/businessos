@@ -10,6 +10,7 @@ from app.core.security import AuthContext, get_tenant_context
 from app.core.supabase_client import supabase_client
 
 router = APIRouter(prefix="/workspace", tags=["Live Workspace Snapshot"])
+_SYNCED_TENANTS: set[str] = set()
 
 
 async def _safe_select(table: str, params: dict[str, str], token: str) -> list[dict[str, Any]]:
@@ -39,9 +40,10 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
     and maps it cleanly into the frontend workspace contract.
     Zero fabricated/demo rows — empty tables return empty arrays.
     """
-    if ctx.is_owner and ctx.tenant_id:
+    if ctx.tenant_id and ctx.tenant_id not in _SYNCED_TENANTS:
         try:
             await ensure_role_permissions(ctx.tenant_id)
+            _SYNCED_TENANTS.add(ctx.tenant_id)
         except Exception:
             pass
     tf = {"tenant_id": f"eq.{ctx.tenant_id}"}
@@ -89,6 +91,8 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
         ap_raw,
         job_apps_raw,
         leave_types_raw,
+        opportunities_raw,
+        follow_ups_raw,
     ) = await asyncio.gather(
         _safe_select("leads", {**tf, "select": "*", "order": "created_at.desc", "limit": "200"}, tok),
         _safe_select("customers", {**tf, "select": "*", "order": "created_at.desc", "limit": "200"}, tok),
@@ -130,6 +134,8 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
         _safe_select("accounts_payable", {**tf, "select": "vendor_id,outstanding_amount,status"}, tok),
         _safe_select("job_applications", {**tf, "select": "job_opening_id,candidate_id,stage"}, tok),
         _safe_select("leave_types", {**tf, "select": "id,code,name"}, tok),
+        _safe_select("opportunities", {**tf, "select": "*", "order": "expected_close_date.asc", "limit": "200"}, tok),
+        _safe_select("follow_ups", {**tf, "select": "*", "order": "due_at.asc", "limit": "200"}, tok),
     )
 
     wh_by_id = {w["id"]: w.get("code", "WH-01") for w in warehouses_raw}
@@ -613,46 +619,97 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
         for al in audit_raw
     ]
 
+    opportunities = [
+        {
+            "id": o["id"],
+            "title": _client_text(o.get("title") or "Opportunity"),
+            "customer": cust_by_id.get(o.get("customer_id"), "Prospect"),
+            "stage": str(o.get("stage", "new")).upper(),
+            "amount": float(o.get("amount") or 0),
+            "probability": int(o.get("probability_pct") or 0),
+            "expectedCloseDate": _fmt_date(o.get("expected_close_date")) or "—",
+            "lostReason": o.get("lost_reason") or "",
+        }
+        for o in opportunities_raw
+    ]
+
+    follow_ups = [
+        {
+            "id": f["id"],
+            "title": _client_text(f.get("title") or "Follow-up"),
+            "channel": str(f.get("channel") or "call").upper(),
+            "priority": str(f.get("priority") or "medium").title(),
+            "status": str(f.get("status") or "pending").upper(),
+            "dueDate": _fmt_date(f.get("due_at")) or today,
+            "isOverdue": str(f.get("status") or "pending").lower() == "pending" and bool(_fmt_date(f.get("due_at"))) and _fmt_date(f.get("due_at")) < today,
+        }
+        for f in follow_ups_raw
+    ]
+
     notifications: list[dict[str, Any]] = []
-    for inv in invoices:
-        if inv["status"] == "OVERDUE" and inv["balance"] > 0:
+    if ctx.has_permission("invoices.read") or ctx.has_permission("finance.ar.read"):
+        for inv in invoices:
+            if inv["status"] == "OVERDUE" and inv["balance"] > 0:
+                notifications.append({
+                    "id": f"inv-{inv['dbId']}",
+                    "title": f"Overdue invoice {inv['id']}",
+                    "detail": f"{inv['customer']} · balance {inv['balance']:.2f} due {inv['dueDate']}",
+                    "time": inv["dueDate"],
+                    "read": False,
+                    "target": "/sales/invoices",
+                })
+    if ctx.has_permission("hr.leave.read"):
+        for lr in leave_requests:
+            if lr["status"] == "PENDING":
+                notifications.append({
+                    "id": f"leave-{lr['id']}",
+                    "title": f"Leave request from {lr['employee']}",
+                    "detail": f"{lr['from']} to {lr['to']} · {lr['days']} day(s)",
+                    "time": lr["from"],
+                    "read": False,
+                    "target": "/people/leave",
+                })
+    if ctx.has_permission("workflows.read"):
+        for appr in approvals:
+            if appr["status"] == "PENDING":
+                notifications.append({
+                    "id": f"appr-{appr['id']}",
+                    "title": f"Approval pending · {appr['ref']}",
+                    "detail": appr["reason"],
+                    "time": appr["date"],
+                    "read": False,
+                    "target": "/approvals",
+                })
+    if ctx.has_permission("inventory.read"):
+        for prod in products:
+            if prod["reorderPoint"] > 0 and prod["available"] <= prod["reorderPoint"]:
+                notifications.append({
+                    "id": f"stock-{prod['id']}",
+                    "title": f"Low stock · {prod['sku']}",
+                    "detail": f"{prod['name']} available {prod['available']} (reorder {prod['reorderPoint']})",
+                    "time": today,
+                    "read": False,
+                    "target": "/inventory/products",
+                })
+    if ctx.has_permission("sales.read") and not ctx.has_permission("invoices.read"):
+        for fu in [f for f in follow_ups if f["isOverdue"]][:5]:
             notifications.append({
-                "id": f"inv-{inv['dbId']}",
-                "title": f"Overdue invoice {inv['id']}",
-                "detail": f"{inv['customer']} · balance {inv['balance']:.2f} due {inv['dueDate']}",
-                "time": inv["dueDate"],
+                "id": f"fu-{fu['id']}",
+                "title": f"Overdue follow-up · {fu['channel']}",
+                "detail": f"{fu['title']} · due {fu['dueDate']}",
+                "time": fu["dueDate"],
                 "read": False,
-                "target": "/sales/invoices",
+                "target": "/sales/follow-ups",
             })
-    for lr in leave_requests:
-        if lr["status"] == "PENDING":
+        hot_leads = [l for l in leads if l["priority"] == "High" and l["status"] not in {"WON", "LOST"}][:5]
+        for lead in hot_leads:
             notifications.append({
-                "id": f"leave-{lr['id']}",
-                "title": f"Leave request from {lr['employee']}",
-                "detail": f"{lr['from']} to {lr['to']} · {lr['days']} day(s)",
-                "time": lr["from"],
+                "id": f"lead-{lead['id']}",
+                "title": f"Priority lead · {lead['company']}",
+                "detail": f"{lead['status']} · est. {lead['value']:.0f}" + (f" · follow-up {lead['nextFollowUp']}" if lead["nextFollowUp"] != "—" else ""),
+                "time": lead["lastActivity"] or today,
                 "read": False,
-                "target": "/people/leave",
-            })
-    for appr in approvals:
-        if appr["status"] == "PENDING":
-            notifications.append({
-                "id": f"appr-{appr['id']}",
-                "title": f"Approval pending · {appr['ref']}",
-                "detail": appr["reason"],
-                "time": appr["date"],
-                "read": False,
-                "target": "/approvals",
-            })
-    for prod in products:
-        if prod["reorderPoint"] > 0 and prod["available"] <= prod["reorderPoint"]:
-            notifications.append({
-                "id": f"stock-{prod['id']}",
-                "title": f"Low stock · {prod['sku']}",
-                "detail": f"{prod['name']} available {prod['available']} (reorder {prod['reorderPoint']})",
-                "time": today,
-                "read": False,
-                "target": "/inventory/products",
+                "target": "/sales/leads",
             })
     notifications = notifications[:40]
 
@@ -668,6 +725,8 @@ async def get_workspace_snapshot(ctx: AuthContext = Depends(get_tenant_context))
         },
         "database": {
             "leads": leads,
+            "opportunities": opportunities,
+            "followUps": follow_ups,
             "customers": customers,
             "products": products,
             "vendors": vendors,

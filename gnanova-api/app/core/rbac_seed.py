@@ -9,9 +9,9 @@ ROLE_PERMISSION_KEYS: dict[str, set[str] | None] = {
         "sales.read", "sales.write", "sales.manage",
         "quotations.read", "quotations.write", "quotations.approve",
         "sales_orders.read", "sales_orders.write",
-        "invoices.read", "invoices.write", "customers.read", "customers.write",
-        "products.read", "inventory.read", "master.read",
-        "workflows.read", "documents.read", "agents.read",
+        "invoices.read", "customers.read", "customers.write",
+        "products.read", "master.read",
+        "documents.read", "agents.read",
     },
     "salesperson": {
         "sales.read", "sales.write",
@@ -28,14 +28,14 @@ ROLE_PERMISSION_KEYS: dict[str, set[str] | None] = {
         "inventory.read", "inventory.reserve", "inventory.transfer", "inventory.adjust",
         "inventory.count", "inventory.receive",
         "fulfilment.manage", "fulfilment.dispatch",
-        "products.read", "warehouses.manage", "sales_orders.read", "documents.read", "agents.read",
+        "products.read", "warehouses.manage", "sales_orders.read", "customers.read", "documents.read", "agents.read",
     },
     "finance_manager": {
-        "finance.read", "finance.journals.read", "finance.journals.write", "finance.journals.post",
+        "finance.read", "finance.journals.read", "finance.journals.write",
         "finance.ar.read", "finance.ar.write", "finance.ap.read", "finance.ap.write",
         "finance.expenses.write", "finance.bank.read",
-        "invoices.read", "invoices.write", "customers.read", "vendors.read", "procurement.read",
-        "workflows.read", "documents.read", "agents.read",
+        "invoices.read", "invoices.write", "customers.read", "vendors.read",
+        "documents.read", "agents.read",
     },
     "hr_manager": {
         "hr.employees.read", "hr.employees.manage",
@@ -53,6 +53,9 @@ ROLE_PERMISSION_KEYS: dict[str, set[str] | None] = {
     },
     "approver": {
         "workflows.read", "workflows.act", "agents.read", "agents.approve", "documents.read",
+        "finance.read", "finance.journals.read", "finance.journals.post",
+        "finance.ar.read", "finance.ap.read", "finance.bank.read",
+        "invoices.read", "customers.read", "vendors.read",
     },
     "auditor": {
         "audit.read", "tenant.org.read", "master.read", "products.read", "customers.read",
@@ -93,10 +96,19 @@ async def ensure_role_permissions(tenant_id: str) -> int:
             continue
         wanted_keys = ROLE_PERMISSION_KEYS[code]
         keys = list(perm_by_key) if wanted_keys is None else sorted(wanted_keys)
-        for key in keys:
-            permission_id = perm_by_key.get(key)
-            if not permission_id:
-                continue
+        wanted_perm_ids = {perm_by_key[k] for k in keys if k in perm_by_key}
+
+        if wanted_keys is not None:
+            stale_ids = [pid for (rid, pid) in have if rid == role["id"] and pid not in wanted_perm_ids]
+            for stale_pid in stale_ids:
+                await supabase_client.delete(
+                    "role_permissions",
+                    {"tenant_id": f"eq.{tenant_id}", "role_id": f"eq.{role['id']}", "permission_id": f"eq.{stale_pid}"},
+                    use_service_role=True,
+                )
+                have.discard((role["id"], stale_pid))
+
+        for permission_id in sorted(wanted_perm_ids):
             pair = (role["id"], permission_id)
             if pair in have:
                 continue

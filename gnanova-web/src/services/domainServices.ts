@@ -205,13 +205,18 @@ export const businessOsApi = {
     });
   },
 
-  async decideLeave(leaveId: string, decision: 'APPROVED' | 'REJECTED', tenantId?: string): Promise<ApiResult<boolean>> {
+  async decideLeave(
+    leaveId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    tenantId?: string,
+    rejectionReason?: string,
+  ): Promise<ApiResult<boolean>> {
     await apiRequest(`/api/v1/hr/leave-requests/${leaveId}/decide`, {
       method: 'POST',
       tenantId,
       body: JSON.stringify({
         decision: decision.toLowerCase(),
-        rejection_reason: decision === 'REJECTED' ? 'Rejected via HR portal' : undefined,
+        rejection_reason: decision === 'REJECTED' ? (rejectionReason?.trim() || 'Rejected via HR portal') : undefined,
       }),
     });
     return wrap(true);

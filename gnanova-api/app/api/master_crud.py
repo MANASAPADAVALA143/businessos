@@ -25,6 +25,10 @@ class CreateCustomerPayload(BaseModel):
     tax_id: str | None = None
     credit_limit: Decimal = Field(default=Decimal("0"), ge=0)
     payment_terms_days: int = Field(default=30, ge=0, le=365)
+    address_line1: str | None = None
+    city: str | None = None
+    state_region: str | None = None
+    postal_code: str | None = None
 
 
 class CreateVendorPayload(BaseModel):
@@ -104,6 +108,23 @@ async def create_customer(
         },
         access_token=ctx.access_token,
     )
+    if payload.address_line1 or payload.city:
+        await supabase_client.insert(
+            "customer_addresses",
+            {
+                "tenant_id": ctx.tenant_id,
+                "customer_id": row["id"],
+                "address_type": "shipping",
+                "label": "Primary Shipping",
+                "line1": (payload.address_line1 or payload.city or "").strip(),
+                "city": (payload.city or "Unknown").strip(),
+                "state_region": (payload.state_region or "").strip() or None,
+                "postal_code": (payload.postal_code or "").strip() or None,
+                "is_default": True,
+                "created_by": ctx.user_id,
+            },
+            access_token=ctx.access_token,
+        )
     await write_audit_log(ctx, action="CUSTOMER_CREATED", entity_type="customers", entity_id=row["id"], after_state={"customer_code": row["customer_code"], "name": row["name"]})
     return row
 
@@ -141,6 +162,10 @@ class UpdatePartyPayload(BaseModel):
     payment_terms_days: int | None = Field(default=None, ge=0, le=365)
     credit_limit: Decimal | None = Field(default=None, ge=0)
     lead_time_days: int | None = Field(default=None, ge=0, le=365)
+    address_line1: str | None = None
+    city: str | None = None
+    state_region: str | None = None
+    postal_code: str | None = None
 
 
 @router.patch("/master/customers/{customer_id}")
@@ -149,20 +174,68 @@ async def update_customer(
     payload: UpdatePartyPayload,
     ctx: AuthContext = Depends(require_permission("customers.write")),
 ) -> dict:
-    patch = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in payload.model_dump().items() if v is not None and k != "lead_time_days"}
-    if not patch:
+    addr_keys = {"address_line1", "city", "state_region", "postal_code"}
+    patch = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in payload.model_dump().items() if v is not None and k != "lead_time_days" and k not in addr_keys}
+    has_addr_update = bool(payload.address_line1 or payload.city)
+    if not patch and not has_addr_update:
         raise DomainError("EMPTY_UPDATE", "No customer fields provided.", status_code=400)
-    patch["updated_by"] = ctx.user_id
-    updated = await supabase_client.update(
-        "customers",
-        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{customer_id}"},
-        patch,
-        access_token=ctx.access_token,
-    )
-    if not updated:
-        raise DomainError("NOT_FOUND", "Customer not found.", status_code=404)
-    await write_audit_log(ctx, action="CUSTOMER_UPDATED", entity_type="customers", entity_id=customer_id, after_state=patch)
-    return updated[0]
+    if patch:
+        patch["updated_by"] = ctx.user_id
+        updated = await supabase_client.update(
+            "customers",
+            {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{customer_id}"},
+            patch,
+            access_token=ctx.access_token,
+        )
+        if not updated:
+            raise DomainError("NOT_FOUND", "Customer not found.", status_code=404)
+        row = updated[0]
+    else:
+        rows = await supabase_client.select(
+            "customers",
+            params={"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{customer_id}", "select": "*", "limit": "1"},
+            access_token=ctx.access_token,
+        )
+        if not rows:
+            raise DomainError("NOT_FOUND", "Customer not found.", status_code=404)
+        row = rows[0]
+
+    if has_addr_update:
+        existing_addrs = await supabase_client.select(
+            "customer_addresses",
+            params={"tenant_id": f"eq.{ctx.tenant_id}", "customer_id": f"eq.{customer_id}", "address_type": "eq.shipping", "select": "id", "limit": "1"},
+            access_token=ctx.access_token,
+        )
+        addr_body = {
+            "line1": (payload.address_line1 or payload.city or "").strip(),
+            "city": (payload.city or "Unknown").strip(),
+            "state_region": (payload.state_region or "").strip() or None,
+            "postal_code": (payload.postal_code or "").strip() or None,
+        }
+        if existing_addrs:
+            await supabase_client.update(
+                "customer_addresses",
+                {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{existing_addrs[0]['id']}"},
+                addr_body,
+                access_token=ctx.access_token,
+            )
+        else:
+            await supabase_client.insert(
+                "customer_addresses",
+                {
+                    "tenant_id": ctx.tenant_id,
+                    "customer_id": customer_id,
+                    "address_type": "shipping",
+                    "label": "Primary Shipping",
+                    "is_default": True,
+                    "created_by": ctx.user_id,
+                    **addr_body,
+                },
+                access_token=ctx.access_token,
+            )
+
+    await write_audit_log(ctx, action="CUSTOMER_UPDATED", entity_type="customers", entity_id=customer_id, after_state={**patch, **({"shipping_updated": True} if has_addr_update else {})})
+    return row
 
 
 @router.post("/master/customers/{customer_id}/archive")

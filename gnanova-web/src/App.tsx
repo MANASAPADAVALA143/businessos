@@ -157,6 +157,7 @@ export default function App() {
               <Route path="/operations/returns" element={<Suspense fallback={<LoadingSkeleton />}><SalesReturnsPage /></Suspense>} />
 
               <Route path="/finance" element={<Suspense fallback={<LoadingSkeleton />}><FinanceOverviewPage /></Suspense>} />
+              <Route path="/finance/ar" element={<Suspense fallback={<LoadingSkeleton />}><InvoicesPage /></Suspense>} />
               <Route path="/finance/ap" element={<Suspense fallback={<LoadingSkeleton />}><AccountsPayablePage /></Suspense>} />
               <Route path="/finance/expenses" element={<Suspense fallback={<LoadingSkeleton />}><ExpensesPage /></Suspense>} />
               <Route path="/finance/banking" element={<Suspense fallback={<LoadingSkeleton />}><CashBankPage /></Suspense>} />

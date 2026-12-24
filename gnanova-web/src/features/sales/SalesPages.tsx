@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -40,18 +40,69 @@ interface LeadPreviewReport {
   invalid_rows: Array<{ row: number; reason: string; data: Record<string, unknown> }>;
 }
 
-function parseLeadCsv(raw: string): Array<{ company_name: string; contact_name: string; email: string; phone: string; estimated_value: number }> {
+function splitCsvRow(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function parseLeadCsv(raw: string): Array<{
+  company_name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  estimated_value: number;
+  address_line1?: string;
+  city?: string;
+  state_region?: string;
+  postal_code?: string;
+}> {
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) return [];
-  const start = /company|contact|email/i.test(lines[0]) ? 1 : 0;
-  return lines.slice(start).map((line) => {
-    const parts = line.split(',').map((p) => p.trim());
+  const firstParts = splitCsvRow(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, '_'));
+  const hasHeader = firstParts.some((h) => /company|contact|email|address|city/.test(h));
+  const dataLines = hasHeader ? lines.slice(1) : lines;
+
+  const findCol = (parts: string[], aliases: string[], fallbackIdx?: number) => {
+    if (hasHeader) {
+      const idx = firstParts.findIndex((h) => aliases.includes(h));
+      if (idx >= 0) return parts[idx] ?? '';
+      return '';
+    }
+    return fallbackIdx !== undefined ? (parts[fallbackIdx] ?? '') : '';
+  };
+
+  return dataLines.map((line) => {
+    const parts = splitCsvRow(line);
+    const valStr = findCol(parts, ['estimated_value', 'value', 'amount', 'deal_value'], 4);
     return {
-      company_name: parts[0] ?? '',
-      contact_name: parts[1] ?? '',
-      email: parts[2] ?? '',
-      phone: parts[3] ?? '',
-      estimated_value: Number(parts[4] ?? 0) || 0,
+      company_name: findCol(parts, ['company_name', 'company', 'account'], 0),
+      contact_name: findCol(parts, ['contact_name', 'contact', 'name'], 1),
+      email: findCol(parts, ['email', 'work_email'], 2),
+      phone: findCol(parts, ['phone', 'mobile', 'contact_number'], 3),
+      estimated_value: Number(valStr.replace(/[^0-9.-]/g, '')) || 0,
+      address_line1: findCol(parts, ['address_line1', 'address', 'shipping_address', 'street'], 5) || undefined,
+      city: findCol(parts, ['city', 'town'], 6) || undefined,
+      state_region: findCol(parts, ['state_region', 'state', 'region'], 7) || undefined,
+      postal_code: findCol(parts, ['postal_code', 'pincode', 'pin', 'zip', 'zip_code'], 8) || undefined,
     };
   });
 }
@@ -65,6 +116,15 @@ export function SalesDashboardPage() {
   const activePipeline = data.leads.filter((l) => l.status !== 'LOST').reduce((s, l) => s + l.value, 0);
   const qualified = data.leads.filter((l) => ['QUALIFIED', 'PROPOSAL', 'WON'].includes(l.status)).length;
   const won = data.leads.filter((l) => l.status === 'WON').length;
+  const monthPrefix = new Date().toISOString().slice(0, 7);
+  const monthlyRevenue = data.invoices
+    .filter((i) => (i.date ?? '').startsWith(monthPrefix))
+    .reduce((s, i) => s + i.total, 0);
+  const overdueInvoices = data.invoices.filter((i) => i.status === 'OVERDUE').length;
+  const revenueByCustomer = data.invoices.reduce<Record<string, number>>((acc, inv) => {
+    acc[inv.customer] = (acc[inv.customer] || 0) + inv.total;
+    return acc;
+  }, {});
   const funnelData = STAGES.map((stage) => ({
     stage,
     count: data.leads.filter((l) => l.status === stage).length,
@@ -72,12 +132,14 @@ export function SalesDashboardPage() {
 
   return (
     <div>
-      <PageHeader title="Sales Dashboard" description="Live pipeline velocity, conversion metrics, and customer accounts." />
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Active Pipeline" value={formatINR(activePipeline)} sublabel={`${data.leads.length} leads`} to="/sales/leads" />
-        <KpiCard label="Qualified Leads" value={formatNumber(qualified)} sublabel="Qualified, Proposal & Won" to="/sales/leads" />
+      <PageHeader title="Sales Dashboard" description="Live pipeline velocity, revenue performance, conversion metrics, and customer accounts." />
+      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-6">
+        <KpiCard label="Total Leads" value={formatNumber(data.leads.length)} sublabel={`${qualified} qualified`} to="/sales/leads" />
+        <KpiCard label="Active Pipeline" value={formatINR(activePipeline)} sublabel="Open deal value" to="/sales/opportunities" />
+        <KpiCard label="Monthly Revenue" value={formatINR(monthlyRevenue)} sublabel="Invoiced this month" to="/sales/invoices" />
         <KpiCard label="Conversion Rate" value={`${Math.round((won / Math.max(1, data.leads.length)) * 100)}%`} sublabel={`${won} won deals`} to="/sales/opportunities" />
         <KpiCard label="Open Quotations" value={formatNumber(data.quotations.filter((q) => q.status !== 'CONVERTED').length)} sublabel="Pending conversion" to="/sales/quotations" />
+        <KpiCard label="Overdue Invoices" value={formatNumber(overdueInvoices)} sublabel="Follow-up required" trend={overdueInvoices > 0 ? 'Action' : 'Clear'} trendPositive={overdueInvoices === 0} to="/sales/invoices" />
       </div>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
@@ -94,29 +156,31 @@ export function SalesDashboardPage() {
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle>Top Customers</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Top Customers by Revenue</CardTitle></CardHeader>
           <CardContent className="p-0">
             <Table>
               <TableHeader>
                 <tr>
                   <TableHead>Customer</TableHead>
                   <TableHead>Tier</TableHead>
+                  <TableHead className="text-right">Invoiced Revenue</TableHead>
                   <TableHead className="text-right">Credit Limit</TableHead>
                 </tr>
               </TableHeader>
               <TableBody>
                 {[...data.customers]
-                  .sort((a, b) => b.creditLimit - a.creditLimit)
+                  .sort((a, b) => (revenueByCustomer[b.name] || 0) - (revenueByCustomer[a.name] || 0) || b.creditLimit - a.creditLimit)
                   .slice(0, 6)
                   .map((c) => (
                     <TableRow key={c.id}>
                       <TableCell className="font-medium">{c.name}</TableCell>
                       <TableCell><StatusBadge status={c.classification} /></TableCell>
-                      <TableCell className="text-right font-mono-num">{formatINR(c.creditLimit)}</TableCell>
+                      <TableCell className="text-right font-mono-num font-medium">{formatINR(revenueByCustomer[c.name] || 0)}</TableCell>
+                      <TableCell className="text-right font-mono-num text-ink-muted">{formatINR(c.creditLimit)}</TableCell>
                     </TableRow>
                   ))}
                 {data.customers.length === 0 && (
-                  <TableRow><TableCell colSpan={3} className="py-8 text-center text-ink-muted">No customers yet. Add one from the Customer Directory.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={4} className="py-8 text-center text-ink-muted">No customers yet. Add one from the Customer Directory.</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -138,11 +202,56 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [leadFocus, setLeadFocus] = useState<'ALL' | 'NEW' | 'PRIORITY' | 'UNQUALIFIED'>('ALL');
   const [showLost, setShowLost] = useState(false);
-  const [sortDesc, setSortDesc] = useState(true);
+  const [sortMode, setSortMode] = useState<'newest' | 'value-desc' | 'value-asc'>('newest');
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
+  const [editingLead, setEditingLead] = useState(false);
+  const [leadPatch, setLeadPatch] = useState({ company: '', contact: '', email: '', phone: '', value: '0', notes: '' });
+  const [savingLeadEdit, setSavingLeadEdit] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+
+  const leadSourcesQ = useQuery({
+    queryKey: ['sales-lead-sources', activeTenantId],
+    enabled: Boolean(activeTenantId),
+    queryFn: () => apiRequest<{ items: Array<{ id: string; name: string }> }>('/api/v1/sales/lead-sources', { tenantId: activeTenantId ?? undefined }),
+  });
+
+  const handleSaveLeadEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTenantId || !selectedLead) return;
+    setSavingLeadEdit(true);
+    try {
+      await apiRequest(`/api/v1/sales/leads/${selectedLead.id}`, {
+        method: 'PATCH',
+        tenantId: activeTenantId,
+        body: JSON.stringify({
+          company_name: leadPatch.company.trim() || undefined,
+          contact_name: leadPatch.contact.trim() || undefined,
+          email: leadPatch.email.trim() || null,
+          phone: leadPatch.phone.trim() || null,
+          estimated_value: Number(leadPatch.value) || 0,
+          notes: leadPatch.notes.trim() || null,
+        }),
+      });
+      qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
+      setSelectedLead({
+        ...selectedLead,
+        company: leadPatch.company.trim() || selectedLead.company,
+        contact: leadPatch.contact.trim() || selectedLead.contact,
+        email: leadPatch.email.trim(),
+        phone: leadPatch.phone.trim(),
+        value: Number(leadPatch.value) || 0,
+        notes: leadPatch.notes.trim(),
+      });
+      setEditingLead(false);
+      pushToast('Lead updated', 'Changes saved and audited.', 'success');
+    } catch (err) {
+      pushToast('Update failed', err instanceof Error ? err.message : 'Unable to save lead changes.', 'error');
+    } finally {
+      setSavingLeadEdit(false);
+    }
+  };
   const [importOpen, setImportOpen] = useState(false);
-  const [csvText, setCsvText] = useState('company_name,contact_name,email,phone,estimated_value\n');
+  const [csvText, setCsvText] = useState('company_name,contact_name,email,phone,estimated_value,address_line1,city,state_region,postal_code\n');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [preview, setPreview] = useState<LeadPreviewReport | null>(null);
   const [commitLoading, setCommitLoading] = useState(false);
@@ -184,7 +293,7 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
 
   const filtered = useMemo(() => {
     if (!data) return [];
-    return data.leads
+    const list = data.leads
       .filter((l) => statusFilter === 'ALL' || l.status === statusFilter)
       .filter((l) => {
         if (isPipeline || leadFocus === 'ALL') return true;
@@ -192,9 +301,12 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
         if (leadFocus === 'PRIORITY') return l.priority === 'High' || String(l.priority) === 'Urgent';
         return l.status === 'NEW' || l.status === 'CONTACTED';
       })
-      .filter((l) => !search || `${l.id} ${l.company} ${l.contact} ${l.owner}`.toLowerCase().includes(search.toLowerCase()))
-      .sort((a, b) => (sortDesc ? b.value - a.value : a.value - b.value));
-  }, [data, isPipeline, leadFocus, search, statusFilter, sortDesc]);
+      .filter((l) => !search || `${l.id} ${l.company} ${l.contact} ${l.owner}`.toLowerCase().includes(search.toLowerCase()));
+
+    if (sortMode === 'value-desc') return [...list].sort((a, b) => b.value - a.value);
+    if (sortMode === 'value-asc') return [...list].sort((a, b) => a.value - b.value);
+    return list;
+  }, [data, isPipeline, leadFocus, search, statusFilter, sortMode]);
 
   const metrics = useMemo(() => {
     const all = data?.leads ?? [];
@@ -442,8 +554,12 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
                   <TableHead>Owner</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Priority</TableHead>
-                  <TableHead className="cursor-pointer text-right" onClick={() => setSortDesc((v) => !v)}>
-                    Est. Value {sortDesc ? '↓' : '↑'}
+                  <TableHead
+                    className="cursor-pointer text-right"
+                    onClick={() => setSortMode((m) => (m === 'newest' ? 'value-desc' : m === 'value-desc' ? 'value-asc' : 'newest'))}
+                    title="Click to toggle sort by Est. Value or Newest"
+                  >
+                    Est. Value {sortMode === 'value-desc' ? '↓' : sortMode === 'value-asc' ? '↑' : ''}
                   </TableHead>
                   <TableHead>Follow-up</TableHead>
                   {!isPipeline && <TableHead className="text-right">Action</TableHead>}
@@ -534,9 +650,70 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
               </Select>
             </div>
             <div>
-              <div className="mb-1 text-[11.5px] font-semibold text-ink-secondary">Discovery Notes</div>
-              <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-ink-secondary">{selectedLead.notes || 'No notes recorded yet.'}</div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11.5px] font-semibold text-ink-secondary">Discovery Notes</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setLeadPatch({
+                      company: selectedLead.company,
+                      contact: selectedLead.contact,
+                      email: selectedLead.email || '',
+                      phone: selectedLead.phone || '',
+                      value: String(selectedLead.value ?? 0),
+                      notes: selectedLead.notes || '',
+                    });
+                    setEditingLead((v) => !v);
+                  }}
+                >
+                  <Pencil className="h-3 w-3" /> {editingLead ? 'Close Edit' : 'Edit Lead'}
+                </Button>
+              </div>
+              {editingLead ? (
+                <form onSubmit={handleSaveLeadEdit} className="space-y-2 rounded-lg border border-border-strong bg-surface p-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-ink-muted">Company</label>
+                      <Input value={leadPatch.company} onChange={(e) => setLeadPatch({ ...leadPatch, company: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-ink-muted">Contact</label>
+                      <Input value={leadPatch.contact} onChange={(e) => setLeadPatch({ ...leadPatch, contact: e.target.value })} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-ink-muted">Email</label>
+                      <Input type="email" value={leadPatch.email} onChange={(e) => setLeadPatch({ ...leadPatch, email: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-ink-muted">Phone</label>
+                      <Input value={leadPatch.phone} onChange={(e) => setLeadPatch({ ...leadPatch, phone: e.target.value })} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[11px] text-ink-muted">Est. Value (INR)</label>
+                    <Input type="number" min="0" value={leadPatch.value} onChange={(e) => setLeadPatch({ ...leadPatch, value: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[11px] text-ink-muted">Notes</label>
+                    <Textarea rows={2} value={leadPatch.notes} onChange={(e) => setLeadPatch({ ...leadPatch, notes: e.target.value })} />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button type="button" size="sm" variant="secondary" onClick={() => setEditingLead(false)}>Cancel</Button>
+                    <Button type="submit" size="sm" disabled={savingLeadEdit}>{savingLeadEdit ? 'Saving...' : 'Save Lead'}</Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-ink-secondary">{selectedLead.notes || 'No notes recorded yet.'}</div>
+              )}
             </div>
+            {(leadSourcesQ.data?.items?.length ?? 0) > 0 && (
+              <div className="text-[11px] text-ink-muted">
+                Tenant lead sources active: {leadSourcesQ.data?.items.map((s) => s.name).join(', ')}
+              </div>
+            )}
             <div className="space-y-2 border-t border-border-subtle pt-3">
               <Button
                 className="w-full"
@@ -641,7 +818,7 @@ export function LeadsPage({ defaultMode = 'table', view = 'leads' }: { defaultMo
             className="font-mono-num text-[11.5px]"
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}
-            placeholder="company_name,contact_name,email,phone,estimated_value"
+            placeholder="company_name,contact_name,email,phone,estimated_value,address_line1,city,state_region,postal_code"
           />
           {preview && (
             <div className="grid grid-cols-3 gap-2 rounded-lg border border-border-subtle bg-surface-subtle p-3 text-center">
@@ -674,7 +851,7 @@ export function CustomersPage() {
   const [selected, setSelected] = useState<Customer | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [editForm, setEditForm] = useState({ name: '', credit_limit: '0', tax_id: '' });
+  const [editForm, setEditForm] = useState({ name: '', credit_limit: '0', tax_id: '', address_line1: '', city: '', state_region: '', postal_code: '' });
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
     customer_code: '',
@@ -684,6 +861,10 @@ export function CustomersPage() {
     tax_id: '',
     credit_limit: '250000',
     payment_terms_days: '30',
+    address_line1: '',
+    city: '',
+    state_region: '',
+    postal_code: '',
   });
 
   const liveFallback = liveQueryFallback({ isLoading, isError, data, error, refetch });
@@ -707,12 +888,16 @@ export function CustomersPage() {
           tax_id: form.tax_id.trim() || null,
           credit_limit: Number(form.credit_limit || 0),
           payment_terms_days: Number(form.payment_terms_days || 30),
+          address_line1: form.address_line1.trim() || null,
+          city: form.city.trim() || null,
+          state_region: form.state_region.trim() || null,
+          postal_code: form.postal_code.trim() || null,
         }),
       });
       qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
       pushToast('Customer added', `${form.name} saved.`, 'success');
       setAddOpen(false);
-      setForm({ customer_code: '', name: '', email: '', phone: '', tax_id: '', credit_limit: '250000', payment_terms_days: '30' });
+      setForm({ customer_code: '', name: '', email: '', phone: '', tax_id: '', credit_limit: '250000', payment_terms_days: '30', address_line1: '', city: '', state_region: '', postal_code: '' });
     } catch (err) {
       pushToast('Failed to add customer', err instanceof Error ? err.message : 'Check permissions and unique code.', 'error');
     } finally {
@@ -810,6 +995,10 @@ export function CustomersPage() {
                     name: selected.name,
                     credit_limit: String(selected.creditLimit),
                     tax_id: selected.gstin === '—' ? '' : selected.gstin,
+                    address_line1: '',
+                    city: selected.city || '',
+                    state_region: '',
+                    postal_code: '',
                   });
                   setEditOpen(true);
                 }}
@@ -852,6 +1041,10 @@ export function CustomersPage() {
                   name: editForm.name.trim(),
                   credit_limit: Number(editForm.credit_limit || 0),
                   tax_id: editForm.tax_id.trim() || null,
+                  address_line1: editForm.address_line1.trim() || null,
+                  city: editForm.city.trim() || null,
+                  state_region: editForm.state_region.trim() || null,
+                  postal_code: editForm.postal_code.trim() || null,
                 }),
               });
               qc.invalidateQueries({ queryKey: [DB_QUERY_KEY, activeTenantId] });
@@ -878,6 +1071,24 @@ export function CustomersPage() {
             <div>
               <label className="mb-1 block font-medium text-ink-secondary">GSTIN / Tax ID</label>
               <Input value={editForm.tax_id} onChange={(e) => setEditForm({ ...editForm, tax_id: e.target.value })} />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Shipping Address</label>
+            <Input value={editForm.address_line1} onChange={(e) => setEditForm({ ...editForm, address_line1: e.target.value })} placeholder="Plot 14, Industrial Estate" />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">City</label>
+              <Input value={editForm.city} onChange={(e) => setEditForm({ ...editForm, city: e.target.value })} placeholder="Hyderabad" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">State</label>
+              <Input value={editForm.state_region} onChange={(e) => setEditForm({ ...editForm, state_region: e.target.value })} placeholder="Telangana" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">PIN Code</label>
+              <Input value={editForm.postal_code} onChange={(e) => setEditForm({ ...editForm, postal_code: e.target.value })} placeholder="500001" />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -921,6 +1132,24 @@ export function CustomersPage() {
             <div>
               <label className="mb-1 block font-medium text-ink-secondary">Payment Terms (Days)</label>
               <Input type="number" min="0" max="365" className="font-mono-num" value={form.payment_terms_days} onChange={(e) => setForm({ ...form, payment_terms_days: e.target.value })} />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Shipping Address *</label>
+            <Input required value={form.address_line1} onChange={(e) => setForm({ ...form, address_line1: e.target.value })} placeholder="Plot 14, Industrial Estate, Phase II" />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">City *</label>
+              <Input required value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Mumbai" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">State</label>
+              <Input value={form.state_region} onChange={(e) => setForm({ ...form, state_region: e.target.value })} placeholder="Maharashtra" />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-ink-secondary">PIN Code</label>
+              <Input value={form.postal_code} onChange={(e) => setForm({ ...form, postal_code: e.target.value })} placeholder="400001" />
             </div>
           </div>
           <div className="flex justify-end gap-2 border-t border-border-subtle pt-3">

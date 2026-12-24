@@ -16,6 +16,11 @@ class LeadImportRow(BaseModel):
     email: str = ""
     phone: str = ""
     estimated_value: float = 0
+    address_line1: str | None = None
+    city: str | None = None
+    state_region: str | None = None
+    postal_code: str | None = None
+    notes: str | None = None
 
 
 class LeadImportPreviewPayload(BaseModel):
@@ -91,6 +96,14 @@ async def commit_leads_import(
     created = []
     for item in preview["valid_rows"]:
         row = item["data"]
+        addr = str(row.get("address_line1") or "").strip()
+        city = str(row.get("city") or "").strip()
+        state = str(row.get("state_region") or "").strip()
+        pin = str(row.get("postal_code") or "").strip()
+        note_parts = [str(row.get("notes") or "").strip()]
+        if addr or city or state or pin:
+            note_parts.append(f"[ADDR: {addr} | City: {city} | State: {state} | PIN: {pin}]")
+        notes_val = " · ".join(p for p in note_parts if p) or None
         inserted = await supabase_client.insert(
             "leads",
             {
@@ -100,6 +113,7 @@ async def commit_leads_import(
                 "email": str(row.get("email") or "").strip() or None,
                 "phone": str(row.get("phone") or "").strip() or None,
                 "estimated_value": float(row.get("estimated_value") or 0),
+                "notes": notes_val,
                 "owner_user_id": ctx.user_id,
                 "created_by": ctx.user_id,
                 "updated_by": ctx.user_id,

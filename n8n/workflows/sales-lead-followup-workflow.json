@@ -1,0 +1,91 @@
+{
+  "name": "Gnanova Sales — Lead & Overdue Follow-up Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gnanova-sales-lead",
+        "options": {}
+      },
+      "id": "sales-webhook-trigger",
+      "name": "New Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GNANOVA_API_URL}}/api/v1/sales/leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GNANOVA_API_TOKEN}}"
+            },
+            {
+              "name": "X-Tenant-ID",
+              "value": "={{$env.GNANOVA_TENANT_ID}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ company_name: $json.body.company_name, contact_name: $json.body.contact_name, email: $json.body.email || null, phone: $json.body.phone || null, priority: $json.body.priority || 'medium', estimated_value: Number($json.body.estimated_value || 0), notes: $json.body.notes || 'Ingested via n8n webhook' }) }}"
+      },
+      "id": "sales-create-lead",
+      "name": "Create Lead in Gnanova",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GNANOVA_API_URL}}/api/v1/agents/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GNANOVA_API_TOKEN}}"
+            },
+            {
+              "name": "X-Tenant-ID",
+              "value": "={{$env.GNANOVA_TENANT_ID}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ agent_domain: 'sales', prompt: 'Prepare a follow-up draft for new lead ' + ($json.company_name || $json.contact_name) + ' and check for overdue follow-ups.' }) }}"
+      },
+      "id": "sales-agent-followup",
+      "name": "Draft Sales Follow-up via AI Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [780, 300]
+    }
+  ],
+  "connections": {
+    "New Lead Webhook": {
+      "main": [[{ "node": "Create Lead in Gnanova", "type": "main", "index": 0 }]]
+    },
+    "Create Lead in Gnanova": {
+      "main": [[{ "node": "Draft Sales Follow-up via AI Agent", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

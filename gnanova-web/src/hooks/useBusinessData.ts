@@ -115,8 +115,8 @@ export function useBusinessMutations() {
   });
 
   const decideLeave = useMutation({
-    mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) =>
-      businessOsApi.decideLeave(id, decision, activeTenantId ?? undefined),
+    mutationFn: ({ id, decision, rejectionReason }: { id: string; decision: 'APPROVED' | 'REJECTED'; rejectionReason?: string }) =>
+      businessOsApi.decideLeave(id, decision, activeTenantId ?? undefined, rejectionReason),
     onSuccess: () => {
       invalidate();
       qc.invalidateQueries({ queryKey: ['business-os-meta', activeTenantId] });

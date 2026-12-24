@@ -308,13 +308,41 @@ export function PickListsPage() {
     queryFn: () => apiRequest<{ items: RowRecord[] }>('/api/v1/sales/orders', { tenantId: activeTenantId ?? undefined }),
   });
 
+  const items = q.data?.items ?? [];
+  const orders = ordersQ.data?.items ?? [];
+  const orderById = new Map(orders.map((o) => [o.id, o]));
+  const pickedOrderIds = new Set(
+    items
+      .filter((p) => String(p.status ?? '').toLowerCase() !== 'cancelled')
+      .map((p) => String(p.sales_order_id ?? '')),
+  );
+  const activePickListOrderIds = new Set(
+    items
+      .filter(
+        (p) =>
+          String(p.status ?? '').toLowerCase() !== 'cancelled' &&
+          String(p.status ?? '').toLowerCase() !== 'completed' &&
+          String(p.status ?? '').toLowerCase() !== 'packed',
+      )
+      .map((p) => String(p.sales_order_id ?? '')),
+  );
+  const eligibleOrders = orders.filter(
+    (o) =>
+      !pickedOrderIds.has(o.id) &&
+      !activePickListOrderIds.has(o.id) &&
+      !['fulfilled', 'invoiced', 'dispatched', 'delivered', 'cancelled'].includes(String(o.status ?? '').toLowerCase()),
+  );
+  const selectedOrder = orderById.get(orderId || eligibleOrders[0]?.id || '');
+  const selectedOrderItems = ((selectedOrder?.sales_order_items as RowRecord[] | undefined) ?? []);
+  const selectedOrderCustomer = (selectedOrder?.customers as { name?: string } | undefined)?.name;
+
   const createMut = useMutation({
     mutationFn: () =>
       apiRequest('/api/v1/operations/pick-lists', {
         method: 'POST',
         tenantId: activeTenantId ?? undefined,
         body: JSON.stringify({
-          sales_order_id: orderId || ordersQ.data?.items?.[0]?.id,
+          sales_order_id: orderId || eligibleOrders[0]?.id,
           warehouse_id: meta?.warehouses?.[0]?.id,
           pick_number: pickNo.trim(),
         }),
@@ -323,6 +351,7 @@ export function PickListsPage() {
       qc.invalidateQueries({ queryKey: ['ops-picks', activeTenantId] });
       pushToast('Pick list created', 'Ready for warehouse picking.', 'success');
       setOpen(false);
+      setOrderId('');
       setPickNo(`PK-${Date.now().toString().slice(-5)}`);
     },
     onError: (err: Error) => pushToast('Pick list failed', err.message, 'error'),
@@ -339,7 +368,6 @@ export function PickListsPage() {
 
   if (q.isLoading) return <LoadingSkeleton />;
   if (q.isError) return <QueryError message={q.error instanceof Error ? q.error.message : "Live data failed to load."} onRetry={() => void q.refetch()} />;
-  const items = q.data?.items ?? [];
 
   return (
     <div>
@@ -350,16 +378,25 @@ export function PickListsPage() {
       />
       <TableContainer>
         <Table>
-          <TableHeader><tr><TableHead>Pick #</TableHead><TableHead>Order Ref</TableHead><TableHead>Lines</TableHead><TableHead>Status</TableHead><TableHead>Action</TableHead></tr></TableHeader>
+          <TableHeader><tr><TableHead>Pick #</TableHead><TableHead>Order Ref</TableHead><TableHead>Products to Pick</TableHead><TableHead>Status</TableHead><TableHead>Action</TableHead></tr></TableHeader>
           <TableBody>
             {items.map((p) => {
               const st = String(p.status ?? 'draft');
               const lines = (p.pick_list_items as RowRecord[] | undefined) ?? [];
+              const linkedOrder = orderById.get(String(p.sales_order_id ?? ''));
+              const itemSummary = lines
+                .map((ln) => {
+                  const prod = ln.products as { sku?: string; name?: string } | undefined;
+                  const qty = Number(ln.requested_qty ?? ln.picked_qty ?? 0);
+                  const label = prod?.name ? `${prod.sku ? `${prod.sku} · ` : ''}${prod.name}` : `Item`;
+                  return `${label} × ${qty}`;
+                })
+                .join(', ');
               return (
                 <TableRow key={p.id}>
                   <TableCell className="font-mono-num font-medium">{String(p.pick_number)}</TableCell>
-                  <TableCell className="font-mono-num text-ink-muted">{String(p.sales_order_id ?? '').slice(0, 8)}</TableCell>
-                  <TableCell className="font-mono-num">{lines.length}</TableCell>
+                  <TableCell className="font-mono-num text-ink-muted">{String(linkedOrder?.order_number ?? p.sales_order_id ?? '').slice(0, 24)}</TableCell>
+                  <TableCell className="max-w-xs text-[12px] text-ink-primary">{itemSummary || `${lines.length} line(s)`}</TableCell>
                   <TableCell><StatusBadge status={st.toUpperCase()} /></TableCell>
                   <TableCell>
                     {!['picked', 'packed', 'cancelled'].includes(st) ? (
@@ -381,13 +418,50 @@ export function PickListsPage() {
           <div><label className="mb-1 block font-medium text-ink-secondary">Pick #</label><Input required value={pickNo} onChange={(e) => setPickNo(e.target.value)} /></div>
           <div>
             <label className="mb-1 block font-medium text-ink-secondary">Sales Order</label>
-            <Select className="w-full" value={orderId} onChange={(e) => setOrderId(e.target.value)}>
-              {(ordersQ.data?.items ?? []).map((o) => <option key={o.id} value={o.id}>{String(o.order_number)} ({String(o.status)})</option>)}
+            <Select className="w-full" value={orderId || eligibleOrders[0]?.id || ''} onChange={(e) => setOrderId(e.target.value)}>
+              {eligibleOrders.length === 0 ? (
+                <option value="">All confirmed orders already have pick lists</option>
+              ) : (
+                eligibleOrders.map((o) => {
+                  const cust = (o.customers as { name?: string } | undefined)?.name;
+                  return (
+                    <option key={o.id} value={o.id}>
+                      {String(o.order_number)}{cust ? ` · ${cust}` : ''} ({String(o.status)})
+                    </option>
+                  );
+                })
+              )}
             </Select>
           </div>
+          {selectedOrder && (
+            <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <span>Products to Pick</span>
+                {selectedOrderCustomer && <span className="normal-case font-medium text-ink-primary">{selectedOrderCustomer}</span>}
+              </div>
+              {selectedOrderItems.length === 0 ? (
+                <div className="text-[11.5px] text-ink-muted">No line items attached to this order.</div>
+              ) : (
+                selectedOrderItems.map((ln, idx) => {
+                  const prod = ln.products as { sku?: string; name?: string } | undefined;
+                  return (
+                    <div key={String(ln.id ?? idx)} className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="truncate text-ink-primary">
+                        {prod?.sku ? <span className="font-mono-num text-ink-muted">{prod.sku} · </span> : null}
+                        {prod?.name ?? 'Product'}
+                      </span>
+                      <span className="shrink-0 font-mono-num font-semibold text-ink-primary">
+                        Qty: {Number(ln.ordered_qty ?? 0)}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={createMut.isPending}>Create</Button>
+            <Button type="submit" disabled={createMut.isPending || eligibleOrders.length === 0}>Create</Button>
           </div>
         </form>
       </Dialog>
@@ -423,13 +497,59 @@ export function DispatchPage() {
     queryFn: () => apiRequest<{ items: RowRecord[] }>('/api/v1/operations/pick-lists', { tenantId: activeTenantId ?? undefined }),
   });
 
+  const items = q.data?.items ?? [];
+  const orders = ordersQ.data?.items ?? [];
+  const orderById = new Map(orders.map((o) => [o.id, o]));
+  const dispatchedOrderIds = new Set(
+    items
+      .filter((d) => String(d.status ?? '').toLowerCase() !== 'cancelled')
+      .map((d) => String(d.sales_order_id ?? '')),
+  );
+  const activePickListOrderIdsForDispatch = new Set(
+    (picksQ.data?.items ?? []).filter(
+      (p) =>
+        String(p.status ?? '').toLowerCase() !== 'cancelled' &&
+        String(p.status ?? '').toLowerCase() !== 'completed' &&
+        String(p.status ?? '').toLowerCase() !== 'packed',
+    ).map((p) => String(p.sales_order_id ?? '')),
+  );
+  const eligibleDispatchOrders = orders.filter(
+    (o) =>
+      !dispatchedOrderIds.has(o.id) &&
+      !activePickListOrderIdsForDispatch.has(o.id) &&
+      !['dispatched', 'delivered', 'cancelled'].includes(
+        String(o.status ?? '').toLowerCase(),
+      ),
+  );
+  const readyPicks = (picksQ.data?.items ?? []).filter((p) =>
+    ['picked', 'packed'].includes(String(p.status ?? '').toLowerCase()),
+  );
+  const formatShipTo = (order?: RowRecord) => {
+    const cust = order?.customers as {
+      name?: string;
+      phone?: string;
+      email?: string;
+      customer_addresses?: { address_type?: string; line1?: string; city?: string; state_region?: string; postal_code?: string }[];
+    } | undefined;
+    if (!cust) return { name: '—', detail: '' };
+    const addrs = cust.customer_addresses ?? [];
+    const ship = addrs.find((a) => a.address_type === 'shipping') ?? addrs[0];
+    const addrText = ship
+      ? [ship.line1, ship.city, ship.state_region, ship.postal_code].filter(Boolean).join(', ')
+      : [cust.phone, cust.email].filter(Boolean).join(' · ');
+    return { name: cust.name ?? 'Customer', detail: addrText || 'Address not on file' };
+  };
+  const selectedDispatchOrder = orderById.get(orderId || eligibleDispatchOrders[0]?.id || '');
+  const selectedDispatchShipTo = formatShipTo(selectedDispatchOrder);
+  const selectedDispatchItems = ((selectedDispatchOrder?.sales_order_items as RowRecord[] | undefined) ?? []);
+
   const createMut = useMutation({
     mutationFn: () =>
       apiRequest('/api/v1/operations/dispatches', {
         method: 'POST',
         tenantId: activeTenantId ?? undefined,
         body: JSON.stringify({
-          sales_order_id: orderId || ordersQ.data?.items?.[0]?.id,
+          sales_order_id: orderId || eligibleDispatchOrders[0]?.id,
           warehouse_id: meta?.warehouses?.[0]?.id,
           branch_id: meta?.branches?.[0]?.id,
           pick_list_id: pickId || null,
@@ -442,6 +562,8 @@ export function DispatchPage() {
       qc.invalidateQueries({ queryKey: ['ops-dispatches', activeTenantId] });
       pushToast('Dispatch prepared', 'Confirm dispatch to deduct stock via ledger RPC.', 'success');
       setOpen(false);
+      setOrderId('');
+      setPickId('');
       setDispNo(`DSP-${Date.now().toString().slice(-5)}`);
     },
     onError: (err: Error) => pushToast('Dispatch preparation failed', err.message, 'error'),
@@ -464,7 +586,6 @@ export function DispatchPage() {
 
   if (q.isLoading) return <LoadingSkeleton />;
   if (q.isError) return <QueryError message={q.error instanceof Error ? q.error.message : "Live data failed to load."} onRetry={() => void q.refetch()} />;
-  const items = q.data?.items ?? [];
 
   return (
     <div>
@@ -475,14 +596,20 @@ export function DispatchPage() {
       />
       <TableContainer>
         <Table>
-          <TableHeader><tr><TableHead>Dispatch #</TableHead><TableHead>Order</TableHead><TableHead>Carrier</TableHead><TableHead>Tracking</TableHead><TableHead>Status</TableHead><TableHead>Action</TableHead></tr></TableHeader>
+          <TableHeader><tr><TableHead>Dispatch #</TableHead><TableHead>Order</TableHead><TableHead>Ship To</TableHead><TableHead>Carrier</TableHead><TableHead>Tracking</TableHead><TableHead>Status</TableHead><TableHead>Action</TableHead></tr></TableHeader>
           <TableBody>
             {items.map((d) => {
               const st = String(d.status ?? 'draft');
+              const linkedOrder = orderById.get(String(d.sales_order_id ?? ''));
+              const shipTo = formatShipTo(linkedOrder);
               return (
                 <TableRow key={d.id}>
                   <TableCell className="font-mono-num font-medium">{String(d.dispatch_number)}</TableCell>
-                  <TableCell className="font-mono-num text-ink-muted">{String(d.sales_order_id ?? '').slice(0, 8)}</TableCell>
+                  <TableCell className="font-mono-num text-ink-muted">{String(linkedOrder?.order_number ?? d.sales_order_id ?? '').slice(0, 24)}</TableCell>
+                  <TableCell className="max-w-xs">
+                    <div className="truncate text-[12px] font-medium text-ink-primary">{shipTo.name}</div>
+                    {shipTo.detail && <div className="truncate text-[11px] text-ink-muted">{shipTo.detail}</div>}
+                  </TableCell>
                   <TableCell>{String(d.carrier_name ?? '—')}</TableCell>
                   <TableCell className="font-mono-num text-ink-muted">{String(d.tracking_number ?? '—')}</TableCell>
                   <TableCell><StatusBadge status={st.toUpperCase()} /></TableCell>
@@ -496,7 +623,7 @@ export function DispatchPage() {
                 </TableRow>
               );
             })}
-            {items.length === 0 && <TableRow><TableCell colSpan={6} className="py-8 text-center text-ink-muted">No dispatches yet.</TableCell></TableRow>}
+            {items.length === 0 && <TableRow><TableCell colSpan={7} className="py-8 text-center text-ink-muted">No dispatches yet.</TableCell></TableRow>}
           </TableBody>
         </Table>
       </TableContainer>
@@ -506,15 +633,49 @@ export function DispatchPage() {
           <div><label className="mb-1 block font-medium text-ink-secondary">Dispatch #</label><Input required value={dispNo} onChange={(e) => setDispNo(e.target.value)} /></div>
           <div>
             <label className="mb-1 block font-medium text-ink-secondary">Sales Order</label>
-            <Select className="w-full" value={orderId} onChange={(e) => setOrderId(e.target.value)}>
-              {(ordersQ.data?.items ?? []).map((o) => <option key={o.id} value={o.id}>{String(o.order_number)} ({String(o.status)})</option>)}
+            <Select className="w-full" value={orderId || eligibleDispatchOrders[0]?.id || ''} onChange={(e) => setOrderId(e.target.value)}>
+              {eligibleDispatchOrders.length === 0 ? (
+                <option value="">All active orders already prepared for dispatch</option>
+              ) : (
+                eligibleDispatchOrders.map((o) => {
+                  const cust = (o.customers as { name?: string } | undefined)?.name;
+                  return (
+                    <option key={o.id} value={o.id}>
+                      {String(o.order_number)}{cust ? ` · ${cust}` : ''} ({String(o.status)})
+                    </option>
+                  );
+                })
+              )}
             </Select>
           </div>
+          {selectedDispatchOrder && (
+            <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Ship To</div>
+              <div className="text-[12.5px] font-semibold text-ink-primary">{selectedDispatchShipTo.name}</div>
+              <div className="text-[11.5px] text-ink-muted">{selectedDispatchShipTo.detail}</div>
+              {selectedDispatchItems.length > 0 && (
+                <div className="border-t border-border-subtle pt-1.5 mt-1.5 space-y-1">
+                  {selectedDispatchItems.map((ln, idx) => {
+                    const prod = ln.products as { sku?: string; name?: string } | undefined;
+                    return (
+                      <div key={String(ln.id ?? idx)} className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="truncate text-ink-primary">
+                          {prod?.sku ? <span className="font-mono-num text-ink-muted">{prod.sku} · </span> : null}
+                          {prod?.name ?? 'Product'}
+                        </span>
+                        <span className="shrink-0 font-mono-num font-semibold">Qty: {Number(ln.ordered_qty ?? 0)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           <div>
             <label className="mb-1 block font-medium text-ink-secondary">Pick List (Optional, must be picked)</label>
             <Select className="w-full" value={pickId} onChange={(e) => setPickId(e.target.value)}>
               <option value="">None</option>
-              {(picksQ.data?.items ?? []).map((p) => <option key={p.id} value={p.id}>{String(p.pick_number)} ({String(p.status)})</option>)}
+              {readyPicks.map((p) => <option key={p.id} value={p.id}>{String(p.pick_number)} ({String(p.status)})</option>)}
             </Select>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -523,7 +684,7 @@ export function DispatchPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={createMut.isPending}>Create Dispatch</Button>
+            <Button type="submit" disabled={createMut.isPending || eligibleDispatchOrders.length === 0}>Create Dispatch</Button>
           </div>
         </form>
       </Dialog>

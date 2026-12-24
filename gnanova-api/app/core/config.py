@@ -92,7 +92,7 @@ class Settings(BaseSettings):
         if self.llm_model.strip():
             return self.llm_model.strip()
         if provider == "anthropic":
-            return "claude-sonnet-5-5"
+            return "claude-haiku-5-5"
         if provider == "google":
             return "gemini-2.5-flash"
         return "gpt-4o-mini"

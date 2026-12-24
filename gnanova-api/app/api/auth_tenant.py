@@ -57,6 +57,8 @@ async def get_active_context(ctx: AuthContext = Depends(get_tenant_context)) -> 
         "is_owner": ctx.is_owner,
         "all_branches": ctx.all_branches,
         "permissions": sorted(ctx.permissions),
+        "role_codes": sorted(ctx.role_codes),
+        "role_names": ctx.role_names,
     }
 
 

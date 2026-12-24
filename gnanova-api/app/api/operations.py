@@ -654,7 +654,7 @@ class CreatePickListPayload(BaseModel):
 async def list_pick_lists(ctx: AuthContext = Depends(require_permission("inventory.read"))) -> dict:
     rows = await supabase_client.select(
         "pick_lists",
-        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*,pick_list_items(*)", "order": "created_at.desc", "limit": "100"},
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "*,pick_list_items(*,products(sku,name))", "order": "created_at.desc", "limit": "100"},
         access_token=ctx.access_token,
     )
     return {"items": rows, "count": len(rows)}

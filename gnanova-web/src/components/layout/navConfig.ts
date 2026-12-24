@@ -26,6 +26,7 @@ export interface NavItem {
   subNav?: SubNavItem[];
   status?: 'live' | 'planned';
   permission?: string;
+  roles?: string[];
 }
 
 export interface NavGroup {
@@ -49,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: ShieldAlert,
         matchPrefix: '/approvals',
         permission: 'workflows.read',
+        roles: ['owner', 'procurement_manager', 'approver', 'hr_manager', 'auditor'],
         subNav: [
           { label: 'Approval Queue', to: '/approvals' },
           { label: 'My Tasks', to: '/tasks' },
@@ -69,14 +71,14 @@ export const NAV_GROUPS: NavGroup[] = [
         permission: 'sales.read',
         subNav: [
           { label: 'Overview', to: '/sales' },
-          { label: 'Leads', to: '/sales/leads' },
-          { label: 'Pipeline', to: '/sales/opportunities' },
-          { label: 'Customers', to: '/sales/customers' },
-          { label: 'Quotations', to: '/sales/quotations' },
-          { label: 'Orders', to: '/sales/orders' },
-          { label: 'Invoices', to: '/sales/invoices' },
-          { label: 'Follow-ups', to: '/sales/follow-ups' },
-          { label: 'Intelligence', to: '/sales/intelligence' },
+          { label: 'Leads', to: '/sales/leads', permission: 'sales.read' },
+          { label: 'Pipeline', to: '/sales/opportunities', permission: 'sales.read' },
+          { label: 'Customers', to: '/sales/customers', permission: 'customers.read' },
+          { label: 'Quotations', to: '/sales/quotations', permission: 'quotations.read' },
+          { label: 'Orders', to: '/sales/orders', permission: 'sales_orders.read' },
+          { label: 'Invoices', to: '/sales/invoices', permission: 'invoices.read' },
+          { label: 'Follow-ups', to: '/sales/follow-ups', permission: 'sales.read' },
+          { label: 'Intelligence', to: '/sales/intelligence', permission: 'sales.read' },
         ],
       },
       {
@@ -98,6 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: Boxes,
         matchPrefix: '/inventory',
         permission: 'inventory.read',
+        roles: ['owner', 'warehouse_manager', 'auditor'],
         subNav: [
           { label: 'Products', to: '/inventory/products' },
           { label: 'Warehouses', to: '/inventory/warehouses' },
@@ -124,11 +127,12 @@ export const NAV_GROUPS: NavGroup[] = [
         permission: 'finance.read',
         subNav: [
           { label: 'Overview', to: '/finance' },
-          { label: 'Payables (AP)', to: '/finance/ap' },
-          { label: 'Expenses', to: '/finance/expenses' },
-          { label: 'Cash & Bank', to: '/finance/banking' },
-          { label: 'Journals', to: '/finance/journals' },
-          { label: 'Reports', to: '/finance/reports' },
+          { label: 'Receivables (AR)', to: '/finance/ar', permission: 'finance.ar.read' },
+          { label: 'Payables (AP)', to: '/finance/ap', permission: 'finance.ap.read' },
+          { label: 'Expenses', to: '/finance/expenses', permission: 'finance.read' },
+          { label: 'Cash & Bank', to: '/finance/banking', permission: 'finance.bank.read' },
+          { label: 'Journals', to: '/finance/journals', permission: 'finance.journals.read' },
+          { label: 'Reports', to: '/finance/reports', permission: 'finance.read' },
         ],
       },
       {
@@ -139,12 +143,12 @@ export const NAV_GROUPS: NavGroup[] = [
         permission: 'hr.employees.read',
         subNav: [
           { label: 'Overview', to: '/people' },
-          { label: 'Employees', to: '/people/employees' },
-          { label: 'Recruitment', to: '/people/recruitment' },
-          { label: 'Attendance', to: '/people/attendance' },
-          { label: 'Leave', to: '/people/leave' },
-          { label: 'Expenses', to: '/people/expenses' },
-          { label: 'Payroll', to: '/people/payroll' },
+          { label: 'Employees', to: '/people/employees', permission: 'hr.employees.read' },
+          { label: 'Recruitment', to: '/people/recruitment', permission: 'hr.recruitment.read' },
+          { label: 'Attendance', to: '/people/attendance', permission: 'hr.attendance.read' },
+          { label: 'Leave', to: '/people/leave', permission: 'hr.leave.read' },
+          { label: 'Expenses', to: '/people/expenses', permission: 'hr.expenses.read' },
+          { label: 'Payroll', to: '/people/payroll', permission: 'hr.payroll.review' },
         ],
       },
       { label: 'Documents', to: '/workspace/documents', icon: FolderOpen, matchPrefix: '/workspace/documents', permission: 'documents.read' },
@@ -174,25 +178,39 @@ export const NAV_GROUPS: NavGroup[] = [
         permission: 'tenant.org.read',
         subNav: [
           { label: 'Company', to: '/admin/company' },
-          { label: 'Branches', to: '/admin/branches' },
-          { label: 'Users & Roles', to: '/admin/users' },
-          { label: 'Permissions', to: '/admin/permissions' },
-          { label: 'Integrations', to: '/admin/integrations' },
-          { label: 'Audit Logs', to: '/admin/audit-logs' },
+          { label: 'Branches', to: '/admin/branches', permission: 'tenant.org.read' },
+          { label: 'Users & Roles', to: '/admin/users', permission: 'users.read' },
+          { label: 'Permissions', to: '/admin/permissions', permission: 'roles.read' },
+          { label: 'Integrations', to: '/admin/integrations', permission: 'integrations.read' },
+          { label: 'Audit Logs', to: '/admin/audit-logs', permission: 'audit.read' },
         ],
       },
     ],
   },
 ];
 
+export function isNavRoleAllowed(
+  item: { roles?: string[] },
+  roleCodes: string[],
+  isOwner: boolean,
+): boolean {
+  if (isOwner || !item.roles || item.roles.length === 0) return true;
+  if (roleCodes.length === 0) return true;
+  return item.roles.some((r) => roleCodes.includes(r));
+}
+
 export function filterNavGroups(
   groups: NavGroup[],
   hasPermission: (key: string) => boolean,
+  roleCodes: string[] = [],
+  isOwner = false,
 ): NavGroup[] {
   return groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.permission || hasPermission(item.permission)),
+      items: group.items.filter(
+        (item) => (!item.permission || hasPermission(item.permission)) && isNavRoleAllowed(item, roleCodes, isOwner),
+      ),
     }))
     .filter((group) => group.items.length > 0);
 }
@@ -214,6 +232,7 @@ export function findActiveNavItem(pathname: string): NavItem | null {
 }
 
 export function findNavMeta(pathname: string): { group: string; label: string } {
+  if (pathname === '/notifications') return { group: 'Core', label: 'Notifications' };
   for (const g of NAV_GROUPS) {
     for (const item of g.items) {
       if (item.subNav) {

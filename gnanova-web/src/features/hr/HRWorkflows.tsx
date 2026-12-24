@@ -176,8 +176,11 @@ export function EmployeeEditSection({
   const [editing, setEditing] = useState(false);
   const [designation, setDesignation] = useState(currentDesignation);
   const [email, setEmail] = useState(currentEmail ?? '');
+  const [phone, setPhone] = useState('');
   const [departmentId, setDepartmentId] = useState('');
+  const [managerId, setManagerId] = useState('');
   const [status, setStatus] = useState(currentStatus.toLowerCase().replace(' ', '_'));
+  const { data: businessData } = useBusinessData();
 
   const mut = useMutation({
     mutationFn: () =>
@@ -187,7 +190,9 @@ export function EmployeeEditSection({
         body: JSON.stringify({
           designation: designation.trim() || undefined,
           work_email: email.trim() || undefined,
+          work_phone: phone.trim() || undefined,
           department_id: departmentId || undefined,
+          manager_id: managerId || undefined,
           status: ['active', 'probation', 'on_leave', 'suspended', 'exited'].includes(status) ? status : undefined,
         }),
       }),
@@ -240,6 +245,21 @@ export function EmployeeEditSection({
           </Select>
         </div>
       </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-muted">Work Phone</label>
+          <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98..." />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-muted">Manager</label>
+          <Select className="w-full" value={managerId} onChange={(e) => setManagerId(e.target.value)}>
+            <option value="">Keep current</option>
+            {(businessData?.employees ?? [])
+              .filter((e) => Boolean(e.dbId) && e.dbId !== employeeId)
+              .map((e) => <option key={e.dbId} value={e.dbId}>{e.name} ({e.id})</option>)}
+          </Select>
+        </div>
+      </div>
       <div className="flex justify-end gap-2">
         <Button variant="secondary" size="sm" onClick={() => setEditing(false)}>Cancel</Button>
         <Button size="sm" disabled={mut.isPending} onClick={() => mut.mutate()}>{mut.isPending ? 'Saving...' : 'Save Changes'}</Button>
@@ -272,6 +292,18 @@ interface AppRow {
   offer_status?: string | null;
 }
 
+interface InterviewRow {
+  id: string;
+  job_application_id: string;
+  round_name: string;
+  interviewer_id?: string | null;
+  scheduled_at: string;
+  duration_minutes: number;
+  recommendation?: string | null;
+  feedback?: string | null;
+  status: string;
+}
+
 export function RecruitmentFullPage() {
   const { activeTenantId } = useAuth();
   const { pushToast } = useWorkspace();
@@ -290,6 +322,16 @@ export function RecruitmentFullPage() {
   const [candSource, setCandSource] = useState('LinkedIn');
   const [candJobId, setCandJobId] = useState('');
 
+  const [intOpen, setIntOpen] = useState(false);
+  const [intAppId, setIntAppId] = useState('');
+  const [intRound, setIntRound] = useState('Technical Round 1');
+  const [intDate, setIntDate] = useState(new Date(Date.now() + 86400_000).toISOString().slice(0, 16));
+  const [intInterviewer, setIntInterviewer] = useState('');
+  const [fbRow, setFbRow] = useState<InterviewRow | null>(null);
+  const [fbRec, setFbRec] = useState<'strong_hire' | 'hire' | 'hold' | 'no_hire'>('hire');
+  const [fbNotes, setFbNotes] = useState('');
+  const { data: businessData } = useBusinessData();
+
   const jobsQ = useQuery({
     queryKey: ['hr-jobs-live', activeTenantId],
     enabled: Boolean(activeTenantId),
@@ -300,6 +342,53 @@ export function RecruitmentFullPage() {
     queryKey: ['hr-cands-live', activeTenantId],
     enabled: Boolean(activeTenantId),
     queryFn: () => apiRequest<{ items: CandidateRow[]; applications: AppRow[] }>('/api/v1/hr/candidates', { tenantId: activeTenantId ?? undefined }),
+  });
+
+  const interviewsQ = useQuery({
+    queryKey: ['hr-interviews-live', activeTenantId],
+    enabled: Boolean(activeTenantId),
+    queryFn: () => apiRequest<{ items: InterviewRow[] }>('/api/v1/hr/interviews', { tenantId: activeTenantId ?? undefined }),
+  });
+
+  const scheduleMut = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/hr/interviews', {
+        method: 'POST',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({
+          job_application_id: intAppId,
+          round_name: intRound.trim(),
+          interviewer_id: intInterviewer || null,
+          scheduled_at: new Date(intDate).toISOString(),
+          duration_minutes: 45,
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['hr-interviews-live', activeTenantId] });
+      pushToast('Interview scheduled', intRound, 'success');
+      setIntOpen(false);
+    },
+    onError: (err: Error) => pushToast('Schedule failed', err.message, 'error'),
+  });
+
+  const feedbackMut = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/hr/interviews/${fbRow?.id}`, {
+        method: 'PATCH',
+        tenantId: activeTenantId ?? undefined,
+        body: JSON.stringify({
+          status: 'completed',
+          recommendation: fbRec,
+          feedback: fbNotes.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['hr-interviews-live', activeTenantId] });
+      pushToast('Feedback saved', 'Interview marked completed.', 'success');
+      setFbRow(null);
+      setFbNotes('');
+    },
+    onError: (err: Error) => pushToast('Save failed', err.message, 'error'),
   });
 
   const createJobMut = useMutation({
@@ -462,6 +551,104 @@ export function RecruitmentFullPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCandOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={createCandMut.isPending}>Add Candidate</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="text-[13.5px]">Interviews &amp; Feedback</CardTitle>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={apps.length === 0}
+            onClick={() => { setIntAppId(apps[0]?.id ?? ''); setIntOpen(true); }}
+          >
+            <Plus className="h-3.5 w-3.5" /> Schedule Interview
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-2 text-[12.5px]">
+            {(interviewsQ.data?.items ?? []).map((iv) => {
+              const app = apps.find((a) => a.id === iv.job_application_id);
+              const cand = app ? candMap.get(app.candidate_id) : undefined;
+              const job = app ? jobMap.get(app.job_opening_id) : undefined;
+              return (
+                <div key={iv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle px-3 py-2">
+                  <div>
+                    <div className="font-medium text-ink-primary">{iv.round_name} · {cand?.full_name ?? 'Candidate'} {job ? `(${job.title})` : ''}</div>
+                    <div className="font-mono-num text-[11px] text-ink-muted">
+                      {new Date(iv.scheduled_at).toLocaleString()} · {iv.duration_minutes}m
+                      {iv.recommendation ? ` · ${iv.recommendation.replace('_', ' ')}` : ''}
+                    </div>
+                    {iv.feedback && <div className="mt-0.5 text-[11.5px] text-ink-secondary">{iv.feedback}</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={iv.status.toUpperCase()} />
+                    <Button size="sm" variant="secondary" onClick={() => { setFbRow(iv); setFbRec((iv.recommendation as 'strong_hire' | 'hire' | 'hold' | 'no_hire') || 'hire'); setFbNotes(iv.feedback ?? ''); }}>
+                      Feedback
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+            {(interviewsQ.data?.items ?? []).length === 0 && (
+              <div className="py-4 text-center text-ink-muted">No interviews scheduled yet.</div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={intOpen} onClose={() => setIntOpen(false)} title="Schedule Interview">
+        <form onSubmit={(e) => { e.preventDefault(); scheduleMut.mutate(); }} className="space-y-3 text-[12.5px]">
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Application *</label>
+            <Select required className="w-full" value={intAppId} onChange={(e) => setIntAppId(e.target.value)}>
+              {apps.map((a) => {
+                const c = candMap.get(a.candidate_id);
+                const j = jobMap.get(a.job_opening_id);
+                return <option key={a.id} value={a.id}>{c?.full_name ?? a.id.slice(0, 8)} · {j?.title ?? 'Role'}</option>;
+              })}
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="mb-1 block font-medium text-ink-secondary">Round Name *</label><Input required value={intRound} onChange={(e) => setIntRound(e.target.value)} /></div>
+            <div><label className="mb-1 block font-medium text-ink-secondary">Scheduled At *</label><Input required type="datetime-local" value={intDate} onChange={(e) => setIntDate(e.target.value)} /></div>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Interviewer</label>
+            <Select className="w-full" value={intInterviewer} onChange={(e) => setIntInterviewer(e.target.value)}>
+              <option value="">Unassigned</option>
+              {(businessData?.employees ?? []).filter((e) => Boolean(e.dbId)).map((e) => (
+                <option key={e.dbId} value={e.dbId}>{e.name} ({e.id})</option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setIntOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={scheduleMut.isPending}>{scheduleMut.isPending ? 'Scheduling...' : 'Schedule'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog open={Boolean(fbRow)} onClose={() => setFbRow(null)} title={`Interview Feedback · ${fbRow?.round_name ?? ''}`}>
+        <form onSubmit={(e) => { e.preventDefault(); feedbackMut.mutate(); }} className="space-y-3 text-[12.5px]">
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Recommendation</label>
+            <Select className="w-full" value={fbRec} onChange={(e) => setFbRec(e.target.value as 'strong_hire' | 'hire' | 'hold' | 'no_hire')}>
+              <option value="strong_hire">Strong Hire</option>
+              <option value="hire">Hire</option>
+              <option value="hold">Hold</option>
+              <option value="no_hire">No Hire</option>
+            </Select>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-ink-secondary">Feedback Notes</label>
+            <Textarea rows={3} value={fbNotes} onChange={(e) => setFbNotes(e.target.value)} placeholder="Strengths, concerns, hiring recommendation..." />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setFbRow(null)}>Cancel</Button>
+            <Button type="submit" disabled={feedbackMut.isPending}>{feedbackMut.isPending ? 'Saving...' : 'Save Feedback'}</Button>
           </div>
         </form>
       </Dialog>

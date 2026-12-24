@@ -18,6 +18,8 @@ class AuthContext:
     is_owner: bool = False
     all_branches: bool = False
     permissions: set[str] = field(default_factory=set)
+    role_codes: set[str] = field(default_factory=set)
+    role_names: list[str] = field(default_factory=list)
     system_service_role: bool = False
 
     def has_permission(self, key: str) -> bool:
@@ -74,7 +76,10 @@ async def get_tenant_context(
     auth.is_owner = bool(membership.get("is_owner", False))
     auth.all_branches = bool(membership.get("all_branches", False))
 
-    if not auth.is_owner:
+    if auth.is_owner:
+        auth.role_codes.add("owner")
+        auth.role_names = ["Workspace Owner"]
+    else:
         # Role maps are hidden from ordinary members by users.read / roles.read RLS.
         # Membership is already proven above, so resolve this member's keys server-side.
         role_links = await supabase_client.select(
@@ -82,11 +87,18 @@ async def get_tenant_context(
             params={
                 "tenant_id": f"eq.{auth.tenant_id}",
                 "membership_id": f"eq.{membership['id']}",
-                "select": "role_id",
+                "select": "role_id,roles(code,name)",
             },
             use_service_role=True,
         )
         role_ids = [r["role_id"] for r in role_links]
+        for rl in role_links:
+            role_obj = rl.get("roles")
+            if isinstance(role_obj, dict):
+                if role_obj.get("code"):
+                    auth.role_codes.add(str(role_obj["code"]))
+                if role_obj.get("name") and str(role_obj["name"]) not in auth.role_names:
+                    auth.role_names.append(str(role_obj["name"]))
         if role_ids:
             in_list = ",".join(role_ids)
             rp_rows = await supabase_client.select(

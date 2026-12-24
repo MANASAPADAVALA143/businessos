@@ -63,6 +63,23 @@ TOOL_CATALOG: tuple[ToolSpec, ...] = (
 _TOOL_BY_NAME = {t.name: t for t in TOOL_CATALOG}
 
 
+def payroll_period_bounds(period_label: str) -> tuple[str, str]:
+    """Resolve a payroll period label (e.g. '2026-12') to ISO period_start/period_end."""
+    period = (period_label or "").strip()
+    start = date.today().replace(day=1)
+    end = date.today()
+    if len(period) >= 7 and period[4] == "-":
+        try:
+            year = int(period[:4])
+            month = int(period[5:7])
+            start = date(year, month, 1)
+            next_month = date(year + (1 if month == 12 else 0), 1 if month == 12 else month + 1, 1)
+            end = date.fromordinal(next_month.toordinal() - 1)
+        except ValueError:
+            pass
+    return start.isoformat(), end.isoformat()
+
+
 def validate_payroll_rows(
     rows: list[dict[str, Any]],
     employee_master: dict[str, dict[str, Any]],

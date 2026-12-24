@@ -188,7 +188,46 @@ export function AIWorkspacePage() {
   if (agentsQ.isLoading) return <LoadingSkeleton />;
   if (agentsQ.isError) return <QueryError message={agentsQ.error instanceof Error ? agentsQ.error.message : 'Unable to load assistants.'} onRetry={() => void agentsQ.refetch()} />;
 
-  const rawAgents = agentsQ.data?.items ?? [];
+  const canUseAgent = (ag: AgentRecord) => {
+    if (isOwner || hasPermission('agents.manage')) return true;
+    switch (ag.effective_domain ?? ag.agent_domain) {
+      case 'sales':
+        return hasPermission('sales.read');
+      case 'finance':
+        // Mirrors the API rule: chat is for roles that own finance work, not review-only roles.
+        return (
+          hasPermission('finance.journals.write') ||
+          hasPermission('finance.ar.write') ||
+          hasPermission('finance.ap.write') ||
+          hasPermission('finance.expenses.write')
+        );
+      case 'collections':
+        return hasPermission('finance.ar.write');
+      case 'procurement':
+        return hasPermission('procurement.manage') || hasPermission('procurement.request');
+      case 'inventory':
+        return (
+          hasPermission('inventory.adjust') ||
+          hasPermission('inventory.transfer') ||
+          hasPermission('inventory.count') ||
+          hasPermission('fulfilment.manage')
+        );
+      case 'documents':
+        return hasPermission('documents.write');
+      case 'hr':
+        return (
+          hasPermission('hr.payroll.review') ||
+          hasPermission('hr.leave.manage') ||
+          hasPermission('hr.employees.manage')
+        );
+      case 'orchestrator':
+        return hasPermission('tenant.settings.manage');
+      default:
+        return false;
+    }
+  };
+
+  const rawAgents = (agentsQ.data?.items ?? []).filter(canUseAgent);
   const sortedAgents = [...rawAgents].sort((a, b) => {
     const ia = AGENT_ORDER.indexOf(a.agent_key);
     const ib = AGENT_ORDER.indexOf(b.agent_key);

@@ -4,16 +4,17 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, Field
 
 from app.core.audit import emit_outbox_event, write_audit_log
 from app.core.csv_safety import build_safe_csv
 from app.core.errors import DomainError
+from app.core.idempotency import check_idempotency, store_idempotency
 from app.core.invariants import enforce_maker_checker, validate_balanced_journal
 from app.core.security import AuthContext, require_permission
 from app.core.supabase_client import supabase_client
-from app.services.agent_tools import validate_payroll_rows
+from app.services.agent_tools import payroll_period_bounds, validate_payroll_rows
 
 router = APIRouter(prefix="/hr", tags=["HR Extensions: Attendance, Recruitment, Expenses & Payroll Handover"])
 
@@ -87,6 +88,7 @@ class UpdateEmployeePayload(BaseModel):
     department_id: str | None = None
     manager_id: str | None = None
     work_email: str | None = None
+    work_phone: str | None = None
     status: Literal["active", "probation", "on_leave", "suspended", "exited"] | None = None
 
 
@@ -424,6 +426,96 @@ async def update_application_stage(app_id: str, payload: UpdateApplicationStageP
 
 
 # ---------------------------------------------------------------------------
+# Interviews Scheduling & Feedback
+# ---------------------------------------------------------------------------
+class CreateInterviewPayload(BaseModel):
+    job_application_id: str
+    round_name: str = Field(min_length=2, max_length=120)
+    interviewer_id: str | None = None
+    scheduled_at: datetime
+    duration_minutes: int = Field(default=45, ge=15, le=240)
+
+
+class UpdateInterviewPayload(BaseModel):
+    status: Literal["scheduled", "completed", "cancelled", "no_show"] | None = None
+    recommendation: Literal["strong_hire", "hire", "hold", "no_hire"] | None = None
+    feedback: str | None = Field(default=None, max_length=2000)
+
+
+@router.get("/interviews")
+async def list_interviews(
+    job_application_id: str | None = None,
+    ctx: AuthContext = Depends(require_permission("hr.employees.read")),
+) -> dict:
+    params: dict[str, Any] = {
+        "tenant_id": f"eq.{ctx.tenant_id}",
+        "select": "*",
+        "order": "scheduled_at.desc",
+        "limit": "200",
+    }
+    if job_application_id:
+        params["job_application_id"] = f"eq.{job_application_id}"
+    rows = await supabase_client.select("interviews", params=params, access_token=ctx.access_token)
+    return {"items": rows, "count": len(rows)}
+
+
+@router.post("/interviews", status_code=201)
+async def schedule_interview(
+    payload: CreateInterviewPayload,
+    ctx: AuthContext = Depends(require_permission("hr.employees.manage")),
+) -> dict:
+    row = await supabase_client.insert(
+        "interviews",
+        {
+            "tenant_id": ctx.tenant_id,
+            "job_application_id": payload.job_application_id,
+            "round_name": payload.round_name.strip(),
+            "interviewer_id": payload.interviewer_id,
+            "scheduled_at": payload.scheduled_at.isoformat(),
+            "duration_minutes": payload.duration_minutes,
+            "status": "scheduled",
+            "created_by": ctx.user_id,
+        },
+        access_token=ctx.access_token,
+    )
+    await write_audit_log(
+        ctx,
+        action="INTERVIEW_SCHEDULED",
+        entity_type="interviews",
+        entity_id=row["id"],
+        after_state={"job_application_id": payload.job_application_id, "round_name": payload.round_name},
+    )
+    return row
+
+
+@router.patch("/interviews/{interview_id}")
+async def update_interview(
+    interview_id: str,
+    payload: UpdateInterviewPayload,
+    ctx: AuthContext = Depends(require_permission("hr.employees.manage")),
+) -> dict:
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not patch:
+        raise DomainError("EMPTY_UPDATE", "No fields provided to update.", status_code=400)
+    rows = await supabase_client.update(
+        "interviews",
+        {"tenant_id": f"eq.{ctx.tenant_id}", "id": f"eq.{interview_id}"},
+        patch,
+        access_token=ctx.access_token,
+    )
+    if not rows:
+        raise DomainError("NOT_FOUND", "Interview not found.", status_code=404)
+    await write_audit_log(
+        ctx,
+        action="INTERVIEW_UPDATED",
+        entity_type="interviews",
+        entity_id=interview_id,
+        after_state=patch,
+    )
+    return rows[0]
+
+
+# ---------------------------------------------------------------------------
 # Employee Expense Claims -> Finance Handover
 # ---------------------------------------------------------------------------
 class CreateEmployeeExpensePayload(BaseModel):
@@ -545,6 +637,8 @@ class PayrollHandoverRow(BaseModel):
 
 class PayrollHandoverPayload(BaseModel):
     period_label: str = Field(min_length=3, max_length=40)
+    period_start: date | None = None
+    period_end: date | None = None
     rows: list[PayrollHandoverRow] = Field(min_length=1)
 
 
@@ -552,7 +646,32 @@ class PayrollHandoverPayload(BaseModel):
 async def handover_payroll_to_finance(
     payload: PayrollHandoverPayload,
     ctx: AuthContext = Depends(require_permission("hr.payroll.review")),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
+    operation = f"hr.payroll.handover:{payload.period_label.strip()}"
+    cached = await check_idempotency(ctx, operation, idempotency_key)
+    if cached is not None:
+        return cached
+
+    # One handover per payroll period: block duplicate batch/journal drafts.
+    existing = await supabase_client.select(
+        "payroll_import_batches",
+        params={
+            "tenant_id": f"eq.{ctx.tenant_id}",
+            "period_label": f"eq.{payload.period_label.strip()}",
+            "status": "eq.handed_to_finance",
+            "select": "id,period_label",
+            "limit": "1",
+        },
+        access_token=ctx.access_token,
+    )
+    if existing:
+        raise DomainError(
+            "PAYROLL_ALREADY_HANDED_OVER",
+            f"Payroll for period '{payload.period_label.strip()}' was already handed over to Finance.",
+            status_code=409,
+        )
+
     emps = await supabase_client.select("employees", params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,employee_code,status,department_id"}, access_token=ctx.access_token)
     depts = await supabase_client.select("departments", params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,name"}, access_token=ctx.access_token)
     dept_map = {d["id"]: d["name"] for d in depts}
@@ -572,13 +691,16 @@ async def handover_payroll_to_finance(
     ded_acct = next((a["id"] for a in coas if a["code"] == "2310"), liab_acct)
 
     today = date.today().isoformat()
+    default_start, default_end = payroll_period_bounds(payload.period_label)
+    period_start = payload.period_start.isoformat() if payload.period_start else default_start
+    period_end = payload.period_end.isoformat() if payload.period_end else default_end
     batch = await supabase_client.insert(
         "payroll_import_batches",
         {
             "tenant_id": ctx.tenant_id,
-            "period_label": payload.period_label,
-            "period_start": today,
-            "period_end": today,
+            "period_label": payload.period_label.strip(),
+            "period_start": period_start,
+            "period_end": period_end,
             "total_gross": report["summary"]["total_gross"],
             "total_deductions": report["summary"]["total_deductions"],
             "total_net": report["summary"]["total_net"],
@@ -639,7 +761,17 @@ async def handover_payroll_to_finance(
     )
     await write_audit_log(ctx, action="PAYROLL_HANDED_TO_FINANCE", entity_type="payroll_import_batches", entity_id=batch["id"], after_state={"journal_entry_id": je["id"], "payment_executed": False})
     await emit_outbox_event(ctx, event_type="hr.payroll.handed_off", aggregate_type="payroll_import_batches", aggregate_id=batch["id"], payload={"journal_entry_id": je["id"]})
-    return {"batch": batch, "journal_draft": je, "handoff": draft_link, "payment_executed": False}
+    result = {"batch": batch, "journal_draft": je, "handoff": draft_link, "payment_executed": False}
+    await store_idempotency(
+        ctx,
+        operation,
+        idempotency_key,
+        payload.model_dump(mode="json"),
+        result,
+        resource_type="payroll_import_batches",
+        resource_id=batch["id"],
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -676,9 +808,37 @@ async def ask_hr_policy(payload: PolicyQuestionPayload, ctx: AuthContext = Depen
         params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "id,title,document_type,classification"},
         access_token=ctx.access_token,
     )
-    matched_docs = [d for d in docs if any(w in (d.get("title", "") + " " + d.get("document_type", "")).lower() for w in q.split() if len(w) >= 4)]
+    jobs = await supabase_client.select(
+        "document_extraction_jobs",
+        params={"tenant_id": f"eq.{ctx.tenant_id}", "select": "document_id,extracted_json", "limit": "100"},
+        access_token=ctx.access_token,
+    )
+    extracted_by_doc: dict[str, str] = {}
+    for job in jobs:
+        did = str(job.get("document_id") or "")
+        ext = job.get("extracted_json") or {}
+        if did and isinstance(ext, dict):
+            extracted_by_doc[did] = (extracted_by_doc.get(did, "") + " " + " ".join(f"{k}: {v}" for k, v in ext.items() if v)).strip()
+
+    keywords = [w for w in q.split() if len(w) >= 3]
+    matched_docs: list[dict[str, Any]] = []
+    content_snippets: list[str] = []
+    for d in docs:
+        hay_meta = f"{d.get('title', '')} {d.get('document_type', '')}".lower()
+        hay_body = extracted_by_doc.get(str(d.get("id", "")), "")
+        if any(w in hay_meta or w in hay_body.lower() for w in keywords):
+            matched_docs.append(d)
+            if hay_body:
+                snippet = hay_body[:240] + ("..." if len(hay_body) > 240 else "")
+                content_snippets.append(f"[{d['title']}] {snippet}")
+
     for d in matched_docs[:5]:
-        citations.append({"source_type": "document", "source": d["title"], "document_id": d["id"], "section": d.get("document_type", "general")})
+        citations.append({
+            "source_type": "document",
+            "source": d["title"],
+            "document_id": d["id"],
+            "section": "Extracted content" if extracted_by_doc.get(str(d.get("id", ""))) else d.get("document_type", "general"),
+        })
 
     if not answer_parts and not matched_docs:
         return {
@@ -688,6 +848,8 @@ async def ask_hr_policy(payload: PolicyQuestionPayload, ctx: AuthContext = Depen
             "fabricated": False,
         }
 
+    if content_snippets:
+        answer_parts.append("Relevant policy extracts:\n- " + "\n- ".join(content_snippets[:3]))
     if matched_docs:
         answer_parts.append("Supporting documents found: " + ", ".join(d["title"] for d in matched_docs[:5]) + ".")
 

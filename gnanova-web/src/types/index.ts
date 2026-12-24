@@ -349,8 +349,31 @@ export interface ApiResult<T> {
   timestamp: string;
 }
 
+export interface Opportunity {
+  id: string;
+  title: string;
+  customer: string;
+  stage: 'NEW' | 'QUALIFIED' | 'PROPOSAL' | 'NEGOTIATION' | 'WON' | 'LOST';
+  amount: number;
+  probability: number;
+  expectedCloseDate: string;
+  lostReason: string;
+}
+
+export interface FollowUpItem {
+  id: string;
+  title: string;
+  channel: string;
+  priority: string;
+  status: 'PENDING' | 'COMPLETED' | string;
+  dueDate: string;
+  isOverdue: boolean;
+}
+
 export interface DemoDatabase {
   leads: Lead[];
+  opportunities?: Opportunity[];
+  followUps?: FollowUpItem[];
   customers: Customer[];
   products: Product[];
   vendors: Vendor[];

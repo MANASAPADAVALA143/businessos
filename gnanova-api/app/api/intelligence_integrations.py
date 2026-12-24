@@ -4,11 +4,12 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 
 from app.core.audit import write_audit_log
 from app.core.errors import DomainError
+from app.core.idempotency import check_idempotency, store_idempotency
 from app.core.security import AuthContext, require_permission
 from app.core.supabase_client import supabase_client
 
@@ -246,7 +247,14 @@ async def list_follow_ups(ctx: AuthContext = Depends(require_permission("sales.r
 
 
 @router.post("/sales/follow-ups", status_code=201)
-async def create_follow_up(payload: CreateFollowUpPayload, ctx: AuthContext = Depends(require_permission("sales.write"))) -> dict:
+async def create_follow_up(
+    payload: CreateFollowUpPayload,
+    ctx: AuthContext = Depends(require_permission("sales.write")),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict:
+    cached = await check_idempotency(ctx, "sales.create_follow_up", idempotency_key)
+    if cached is not None:
+        return cached
     row = await supabase_client.insert(
         "follow_ups",
         {
@@ -266,7 +274,9 @@ async def create_follow_up(payload: CreateFollowUpPayload, ctx: AuthContext = De
         access_token=ctx.access_token,
     )
     await write_audit_log(ctx, action="FOLLOW_UP_CREATED", entity_type="follow_ups", entity_id=row["id"], after_state={"channel": payload.channel, "external_sent": False})
-    return {**row, "delivery_mode": "draft_only_not_sent"}
+    result = {**row, "delivery_mode": "draft_only_not_sent"}
+    await store_idempotency(ctx, "sales.create_follow_up", idempotency_key, payload.model_dump(mode="json"), result, resource_type="follow_ups", resource_id=row["id"])
+    return result
 
 
 @router.post("/sales/follow-ups/{follow_up_id}/complete")

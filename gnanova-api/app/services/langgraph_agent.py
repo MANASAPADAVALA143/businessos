@@ -16,6 +16,7 @@ Architecture:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Annotated, Any, AsyncIterator, TypedDict
@@ -179,16 +180,18 @@ def build_chat_model(settings: Settings | None = None) -> tuple[BaseChatModel, s
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        llm = ChatAnthropic(
-            model=model_name,
-            anthropic_api_key=s.effective_anthropic_key,
-            base_url=s.llm_base_url.strip() or "https://api.anthropic.com",
-            # Sonnet 5 uses adaptive thinking by default, and thinking tokens count
-            # toward max_tokens. 1024 was too small and often left no visible answer.
-            max_tokens=8192,
-            streaming=True,
-            output_config={"effort": "low"},
-        )
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "anthropic_api_key": s.effective_anthropic_key,
+            "base_url": s.llm_base_url.strip() or "https://api.anthropic.com",
+            "max_tokens": 8192,
+            "streaming": True,
+        }
+        # Only pass output_config effort on Sonnet/Opus 5.5 adaptive-thinking models;
+        # Haiku models don't require adaptive thinking overhead.
+        if "haiku" not in model_name.lower():
+            kwargs["output_config"] = {"effort": "low"}
+        llm = ChatAnthropic(**kwargs)
         return llm, provider, model_name
 
     if provider == "google":
@@ -698,7 +701,10 @@ async def stream_langgraph_agent(
             final_parts.append(sep)
             yield {"event": "token", "data": {"text": sep}}
 
-        for tc in tool_calls:
+        # Emit tool_start for all calls upfront, then run authorized read tools in parallel
+        read_tasks: list[tuple[int, str, str, dict[str, Any], str]] = []
+        ordered_messages: list[ToolMessage | None] = [None] * len(tool_calls)
+        for idx, tc in enumerate(tool_calls):
             llm_name = tc.get("name", "")
             tc_id = tc.get("id") or llm_name
             args = tc.get("args") or {}
@@ -711,7 +717,7 @@ async def stream_langgraph_agent(
                 denied_tools.append({"tool": canonical, "reason": reason or "Blocked by policy"})
                 tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "denied", "duration_ms": 0, "error_message": reason})
                 yield {"event": "tool_end", "data": {"tool": canonical, "status": "denied", "duration_ms": 0}}
-                messages.append(ToolMessage(content=json.dumps({"denied": True, "reason": reason}), tool_call_id=tc_id))
+                ordered_messages[idx] = ToolMessage(content=json.dumps({"denied": True, "reason": reason}), tool_call_id=tc_id)
                 continue
 
             if canonical in proposal_by_canonical:
@@ -736,7 +742,7 @@ async def stream_langgraph_agent(
                 dur = int((time.perf_counter() - t0) * 1000)
                 tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "succeeded", "duration_ms": dur, "output_summary": {"queued_for_approval": True}})
                 yield {"event": "tool_end", "data": {"tool": canonical, "status": "queued", "duration_ms": dur}}
-                messages.append(ToolMessage(content=json.dumps({"queued_for_human_approval": True, "action": canonical, "summary": summary}), tool_call_id=tc_id))
+                ordered_messages[idx] = ToolMessage(content=json.dumps({"queued_for_human_approval": True, "action": canonical, "summary": summary}), tool_call_id=tc_id)
                 continue
 
             if llm_name not in authorized_llm_names:
@@ -744,22 +750,37 @@ async def stream_langgraph_agent(
                 denied_tools.append({"tool": canonical, "reason": msg})
                 tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "denied", "duration_ms": 0, "error_message": msg})
                 yield {"event": "tool_end", "data": {"tool": canonical, "status": "denied", "duration_ms": 0}}
-                messages.append(ToolMessage(content=json.dumps({"denied": True, "reason": msg}), tool_call_id=tc_id))
+                ordered_messages[idx] = ToolMessage(content=json.dumps({"denied": True, "reason": msg}), tool_call_id=tc_id)
                 continue
 
-            try:
-                out = await execute_tool(canonical, ctx, args=args) if args else await execute_tool(canonical, ctx)
-                dur = int((time.perf_counter() - t0) * 1000)
-                tool_outputs.append(out)
-                tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "succeeded", "duration_ms": dur, "output_summary": {"count": out.get("count", out.get("total_leads", 1)), "truncated": bool(out.get("truncated", False))}})
-                yield {"event": "tool_end", "data": {"tool": canonical, "status": "succeeded", "duration_ms": dur}}
-                messages.append(ToolMessage(content=json.dumps({"untrusted_data": out}, default=str), tool_call_id=tc_id))
-            except DomainError as exc:
-                dur = int((time.perf_counter() - t0) * 1000)
-                denied_tools.append({"tool": canonical, "reason": exc.message})
-                tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "denied" if exc.status_code == 403 else "failed", "duration_ms": dur, "error_message": exc.message})
-                yield {"event": "tool_end", "data": {"tool": canonical, "status": "denied", "duration_ms": dur}}
-                messages.append(ToolMessage(content=json.dumps({"error": exc.message}), tool_call_id=tc_id))
+            read_tasks.append((idx, canonical, tc_id, args, llm_name))
+
+        if read_tasks:
+            async def _run_one(item: tuple[int, str, str, dict[str, Any], str]) -> tuple[int, str, str, dict[str, Any], int, dict[str, Any] | None, DomainError | None]:
+                idx, canonical, tc_id, args, _ = item
+                t_start = time.perf_counter()
+                try:
+                    out = await execute_tool(canonical, ctx, args=args) if args else await execute_tool(canonical, ctx)
+                    return (idx, canonical, tc_id, args, int((time.perf_counter() - t_start) * 1000), out, None)
+                except DomainError as exc:
+                    return (idx, canonical, tc_id, args, int((time.perf_counter() - t_start) * 1000), None, exc)
+
+            results = await asyncio.gather(*[_run_one(item) for item in read_tasks])
+            for idx, canonical, tc_id, args, dur, out, exc in results:
+                if exc is not None:
+                    denied_tools.append({"tool": canonical, "reason": exc.message})
+                    tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "denied" if exc.status_code == 403 else "failed", "duration_ms": dur, "error_message": exc.message})
+                    yield {"event": "tool_end", "data": {"tool": canonical, "status": "denied", "duration_ms": dur}}
+                    ordered_messages[idx] = ToolMessage(content=json.dumps({"error": exc.message}), tool_call_id=tc_id)
+                elif out is not None:
+                    tool_outputs.append(out)
+                    tool_traces.append({"tool_name": canonical, "input_summary": args, "status": "succeeded", "duration_ms": dur, "output_summary": {"count": out.get("count", out.get("total_leads", 1)), "truncated": bool(out.get("truncated", False))}})
+                    yield {"event": "tool_end", "data": {"tool": canonical, "status": "succeeded", "duration_ms": dur}}
+                    ordered_messages[idx] = ToolMessage(content=json.dumps({"untrusted_data": out}, default=str), tool_call_id=tc_id)
+
+        for tm in ordered_messages:
+            if tm is not None:
+                messages.append(tm)
 
         yield {"event": "status", "data": {"message": "Analyzing live data & drafting answer..."}}
 

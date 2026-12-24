@@ -24,7 +24,7 @@ export interface AgentRecord {
   id: string;
   agent_key: string;
   name: string;
-  agent_domain: 'orchestrator' | 'sales' | 'hr' | 'inventory' | 'procurement' | 'finance' | 'documents';
+  agent_domain: AgentDomain;
   effective_domain?: AgentDomain;
   description: string;
   is_enabled: boolean;

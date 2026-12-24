@@ -24,7 +24,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { CommandPalette } from '@/components/shared/CommandPalette';
 import { ToastViewport } from '@/components/shared/Common';
 import { AuthModal } from '@/features/auth/AuthModal';
-import { NAV_GROUPS, filterNavGroups, findActiveNavItem, findNavMeta, isNavItemActive } from './navConfig';
+import { NAV_GROUPS, filterNavGroups, findActiveNavItem, findNavMeta, isNavItemActive, isNavRoleAllowed } from './navConfig';
 
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
@@ -36,18 +36,25 @@ export function AppShell() {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, memberships, activeTenantId, activeMembership, setActiveTenantId, backendHealth, signOut, hasPermission, permissionsReady } = useAuth();
+  const { user, memberships, activeTenantId, activeMembership, setActiveTenantId, backendHealth, signOut, hasPermission, permissionsReady, isOwner, roleCodes, roleNames } = useAuth();
   const shellScope = `${user?.id ?? ''}:${activeTenantId ?? ''}`;
   const [readyScope, setReadyScope] = useState<string | null>(null);
   const shellReady = Boolean(readyScope && readyScope === shellScope);
-  const navGroups = filterNavGroups(NAV_GROUPS, hasPermission);
+  const navGroups = filterNavGroups(NAV_GROUPS, hasPermission, roleCodes, isOwner);
   const { theme, toggleTheme } = useWorkspace();
   const { data } = useBusinessData();
   const { resetDemo: refreshLive } = useBusinessMutations();
 
   const meta = findNavMeta(location.pathname);
-  const activeNavItem = findActiveNavItem(location.pathname);
-  const moduleDenied = permissionsReady && Boolean(activeNavItem?.permission && !hasPermission(activeNavItem.permission));
+  const activeNavItem = location.pathname === '/notifications' ? null : findActiveNavItem(location.pathname);
+  const moduleDenied =
+    permissionsReady &&
+    Boolean(
+      activeNavItem &&
+        ((activeNavItem.permission && !hasPermission(activeNavItem.permission)) ||
+          !isNavRoleAllowed(activeNavItem, roleCodes, isOwner)),
+    );
+  const isReadOnlyAuditor = !isOwner && roleCodes.includes('auditor');
   const pendingApprovals = data?.approvals.filter((a) => a.status === 'PENDING').length ?? 0;
   const unreadNotifications = data?.notifications.filter((n) => !n.read).length ?? 0;
 
@@ -59,7 +66,20 @@ export function AppShell() {
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() ?? '')
     .join('') || 'U';
-  const roleLabel = activeMembership?.is_owner ? 'Workspace Owner' : 'Member';
+  const ROLE_DISPLAY_NAMES: Record<string, string> = {
+    owner: 'Owner / Admin',
+    sales_manager: 'Sales',
+    salesperson: 'Sales',
+    procurement_manager: 'Procurement',
+    warehouse_manager: 'Warehouse',
+    finance_manager: 'Finance Maker',
+    approver: 'Finance Approver',
+    hr_manager: 'HR Manager',
+    auditor: 'Auditor (Read-Only)',
+  };
+  const roleLabel = activeMembership?.is_owner
+    ? 'Owner / Admin'
+    : (roleCodes.map((c) => ROLE_DISPLAY_NAMES[c]).find(Boolean) || roleNames.join(', ') || 'Member');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -269,6 +289,11 @@ export function AppShell() {
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               Live DB
             </button>
+            {isReadOnlyAuditor && (
+              <span className="hidden items-center whitespace-nowrap rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-[var(--status-warning-text)] md:inline-flex">
+                Read-Only Audit
+              </span>
+            )}
 
             <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
               {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
@@ -331,6 +356,7 @@ export function AppShell() {
                       onClick={async () => {
                         setProfileOpen(false);
                         await signOut();
+                        navigate('/');
                       }}
                       className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-[12px] text-red-600 hover:bg-surface-hover"
                     >
